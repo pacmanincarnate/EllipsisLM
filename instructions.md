@@ -50,6 +50,7 @@ EllipsisLM features an immense array of dynamic roleplay elements:
   - *Contextual Regenerate*: Overwrite the current response or pivot the story by swapping the designated speaker.
 - **World Map System**:
   - An 8x8 spatial grid holding short/long descriptions and location-specific memories.
+  - The story owns canonical tile content (`story.worldMap.grid`). Scenarios and narratives contribute sparse layers: scenarios override content, narratives own live position and narrative-local annotations. The in-game grid is a materialised read cache, never the source of truth.
   - Auto-generated maps through prompted generation.
   - Background tracking of player movement via context scanning or UI-driven quick travel and path plotting.
 - **Lore & Knowledge Systems**:

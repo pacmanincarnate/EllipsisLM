@@ -99,7 +99,7 @@ EllipsisLM supports unlimited characters in any given story.
 ### Background Agents
 - **Event Master**: Runs roughly every 6 turns to review history and inject a logical background event or plot twist.
 - **Sentiment Agent**: Analyzes chat history to determine character emotions, automatically switching character portraits to match the mood.
-- **Spatial World Map**: An 8x8 grid that stores location-specific descriptions and memories. The system tracks your movement through the grid and can auto-generate the map lore.
+- **Spatial World Map**: An 8x8 grid that stores location-specific descriptions and memories. The story owns the canonical map, scenarios can override parts of it, and each narrative tracks its own position and local memories. The system tracks your movement through the grid and can auto-generate the map lore.
 
 ![8x8 Navigation Grid](assets/screenshots/world_map.png)
 

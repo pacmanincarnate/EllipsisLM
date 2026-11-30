@@ -3627,6 +3627,206 @@ test('filterStoryLocationImageKeys: only prunes unreferenced keys in the story n
     deepEq(UTILITY.filterStoryLocationImageKeys(null, 'story-1'), []);
 });
 
+// ── Story-level world map layers ──
+
+test('getDefaultStartLocation: returns a fresh (4,4) each call', () => {
+    const a = UTILITY.getDefaultStartLocation();
+    const b = UTILITY.getDefaultStartLocation();
+    deepEq(a, { x: 4, y: 4 });
+    assert.notEqual(a, b, 'must not share a mutable singleton');
+    a.x = 0;
+    assert.equal(b.x, 4);
+});
+
+test('resolveStartLocation: scenario wins, then story, then default', () => {
+    deepEq(UTILITY.resolveStartLocation({ x: 1, y: 2 }, { x: 3, y: 5 }), { x: 3, y: 5 });
+    deepEq(UTILITY.resolveStartLocation({ x: 1, y: 2 }, null), { x: 1, y: 2 });
+    deepEq(UTILITY.resolveStartLocation(null, undefined), { x: 4, y: 4 });
+    // Out-of-range / non-integer values are ignored.
+    deepEq(UTILITY.resolveStartLocation({ x: 9, y: 2 }, { x: 1.5, y: 2 }), { x: 4, y: 4 });
+    deepEq(UTILITY.resolveStartLocation({ x: -1, y: 2 }, { x: 7, y: 7 }), { x: 7, y: 7 });
+});
+
+test('resolveLocationContent: merges only content fields, later wins', () => {
+    const base = { coords: { x: 1, y: 1 }, name: 'A', description: 'D', prompt: 'P', imageUrl: '', local_static_entries: [{ id: 'x' }] };
+    const merged = UTILITY.resolveLocationContent(base, { name: 'B', characters: [{ id: 'c' }] }, { description: 'E' });
+    deepEq(merged, { name: 'B', description: 'E', prompt: 'P', imageUrl: '' });
+    assert.equal(merged.local_static_entries, undefined);
+    assert.equal(merged.characters, undefined);
+});
+
+test('applySparseLayers: later layers win and input is not mutated', () => {
+    const grid = [
+        { coords: { x: 0, y: 0 }, name: 'Base', description: '', prompt: '', imageUrl: '' },
+        { coords: { x: 1, y: 0 }, name: 'Other', description: '', prompt: '', imageUrl: '' }
+    ];
+    const scenario = { '0,0': { name: 'Scenario', imageUrl: 'local_idb_location::s::0,0' } };
+    const narrative = { '0,0': { description: 'Narrative' } };
+
+    const out = UTILITY.applySparseLayers(grid, scenario, narrative);
+    deepEq(out[0], {
+        coords: { x: 0, y: 0 },
+        name: 'Scenario',
+        description: 'Narrative',
+        prompt: '',
+        imageUrl: 'local_idb_location::s::0,0'
+    });
+    deepEq(out[1], grid[1]);
+    assert.equal(grid[0].name, 'Base', 'input grid must not be mutated');
+    deepEq(UTILITY.applySparseLayers(null, scenario), []);
+});
+
+test('extractLocationOverrides: round-trips a legacy snapshot into sparse deltas', () => {
+    const base = [
+        { coords: { x: 0, y: 0 }, name: 'Base', description: 'D', prompt: '', imageUrl: '' },
+        { coords: { x: 1, y: 0 }, name: 'Same', description: '', prompt: '', imageUrl: '' }
+    ];
+    const snapshot = [
+        { coords: { x: 0, y: 0 }, name: 'Changed', description: 'D', prompt: 'P', imageUrl: '' },
+        { coords: { x: 1, y: 0 }, name: 'Same', description: '', prompt: '', imageUrl: '' }
+    ];
+    const overrides = UTILITY.extractLocationOverrides(snapshot, base);
+    deepEq(overrides, { '0,0': { name: 'Changed', prompt: 'P' } });
+
+    // Re-applying the deltas reproduces the snapshot.
+    const rebuilt = UTILITY.applySparseLayers(base, overrides);
+    deepEq(rebuilt, snapshot);
+});
+
+test('extractLocationAnnotations: round-trips narrative-local fields only', () => {
+    const grid = [
+        { coords: { x: 2, y: 3 }, name: 'A', local_static_entries: [{ id: 'm' }], characters: [{ id: 'c' }] },
+        { coords: { x: 0, y: 0 }, name: 'B' }
+    ];
+    const annotations = UTILITY.extractLocationAnnotations(grid);
+    deepEq(annotations, {
+        '2,3': { local_static_entries: [{ id: 'm' }], characters: [{ id: 'c' }] }
+    });
+
+    const applied = UTILITY.applyLocationAnnotations(
+        [{ coords: { x: 2, y: 3 }, name: 'A' }],
+        annotations
+    );
+    deepEq(applied[0].local_static_entries, [{ id: 'm' }]);
+    deepEq(applied[0].characters, [{ id: 'c' }]);
+    deepEq(UTILITY.extractLocationAnnotations(null), {});
+});
+
+test('buildNarrativeMapGrid: composes story + scenario + narrative + annotations', () => {
+    const story = [
+        { coords: { x: 0, y: 0 }, name: 'Story', description: 'SD', prompt: '', imageUrl: '' }
+    ];
+    const out = UTILITY.buildNarrativeMapGrid(
+        story,
+        { '0,0': { name: 'Scenario' } },
+        { '0,0': { description: 'Narrative' } },
+        { '0,0': { local_static_entries: [{ id: 'm' }] } }
+    );
+    assert.equal(out[0].name, 'Scenario');
+    assert.equal(out[0].description, 'Narrative');
+    deepEq(out[0].local_static_entries, [{ id: 'm' }]);
+    // Missing story grid falls back to a full default grid.
+    assert.equal(UTILITY.buildNarrativeMapGrid(null).length, 64);
+});
+
+test('seedStoryMapFromNarratives: most recent non-empty content wins, gaps filled', () => {
+    const older = {
+        last_modified: '2024-01-01T00:00:00Z',
+        state: { worldMap: { grid: [
+            { coords: { x: 0, y: 0 }, name: 'Old Name', description: 'Old Desc', prompt: '', imageUrl: '' },
+            { coords: { x: 1, y: 1 }, name: 'Old Only', description: '', prompt: '', imageUrl: '' }
+        ] } }
+    };
+    const newer = {
+        last_modified: '2025-01-01T00:00:00Z',
+        state: { worldMap: { grid: [
+            { coords: { x: 0, y: 0 }, name: 'New Name', description: '', prompt: '', imageUrl: '' },
+            { coords: { x: 2, y: 2 }, name: '', description: '', prompt: '', imageUrl: '' }
+        ] } }
+    };
+
+    const grid = UTILITY.seedStoryMapFromNarratives([older, newer]);
+    const at = (x, y) => grid.find(t => t.coords.x === x && t.coords.y === y);
+    assert.equal(grid.length, 64);
+    assert.equal(at(0, 0).name, 'New Name', 'newer content wins');
+    assert.equal(at(1, 1).name, 'Old Only', 'older content fills gaps');
+    assert.equal(at(2, 2).name, '', 'empty newer tile does not claim the gap');
+    deepEq(UTILITY.seedStoryMapFromNarratives([]).length, 64);
+});
+
+test('planOverrideImageMigration: re-homes override image URLs to the story namespace', () => {
+    const overrides = {
+        '4,4': { imageUrl: 'local_idb_location::4,4' },
+        '5,5': { imageUrl: 'local_idb_location::story-2::5,5' },
+        '6,6': { imageUrl: 'local_idb_location::story-1::6,6' },
+        '7,7': { imageUrl: 'https://example.com/a.png' },
+        '0,0': { name: 'no image' }
+    };
+    const plan = UTILITY.planOverrideImageMigration(overrides, 'story-1');
+    assert.equal(plan.length, 2);
+    assert.equal(plan[0].override, overrides['4,4']);
+    assert.equal(plan[0].sourceKey, 'location::4,4');
+    assert.equal(plan[0].targetKey, 'location::story-1::4,4');
+    assert.equal(plan[1].targetKey, 'location::story-1::5,5');
+    deepEq(UTILITY.planOverrideImageMigration(null, 'story-1'), []);
+    deepEq(UTILITY.planOverrideImageMigration(overrides, ''), []);
+});
+
+test('getScenarioMapOverrides: accepts sparse and legacy snapshot shapes', () => {
+    const storyGrid = [
+        { coords: { x: 0, y: 0 }, name: 'Story', description: '', prompt: '', imageUrl: '' }
+    ];
+    deepEq(UTILITY.getScenarioMapOverrides({ worldMap: { overrides: { '0,0': { name: 'S' } } } }, storyGrid),
+        { '0,0': { name: 'S' } });
+    deepEq(UTILITY.getScenarioMapOverrides({
+        worldMap: { grid: [{ coords: { x: 0, y: 0 }, name: 'Legacy', description: '', prompt: '', imageUrl: '' }] }
+    }, storyGrid), { '0,0': { name: 'Legacy' } });
+    deepEq(UTILITY.getScenarioMapOverrides({}, storyGrid), {});
+    deepEq(UTILITY.getScenarioMapOverrides(null, storyGrid), {});
+});
+
+test('resolveScenarioStart: honours legacy currentLocation as the scenario start', () => {
+    const story = { worldMap: { startLocation: { x: 1, y: 1 } } };
+    deepEq(UTILITY.resolveScenarioStart(story, { worldMap: { startLocation: { x: 2, y: 2 } } }), { x: 2, y: 2 });
+    deepEq(UTILITY.resolveScenarioStart(story, { worldMap: { currentLocation: { x: 3, y: 3 } } }), { x: 3, y: 3 });
+    deepEq(UTILITY.resolveScenarioStart(story, {}), { x: 1, y: 1 });
+    deepEq(UTILITY.resolveScenarioStart(null, null), { x: 4, y: 4 });
+});
+
+test('normalizeStoryWorldMap: converts legacy scenarios and ensures a story start', () => {
+    const story = {
+        worldMap: {
+            grid: [
+                { coords: { x: 0, y: 0 }, name: 'Story', description: '', prompt: '', imageUrl: '' }
+            ]
+        },
+        scenarios: [
+            {
+                worldMap: {
+                    grid: [{ coords: { x: 0, y: 0 }, name: 'Scenario', description: '', prompt: '', imageUrl: '' }],
+                    currentLocation: { x: 2, y: 5 }
+                }
+            },
+            {}
+        ]
+    };
+
+    assert.equal(UTILITY.normalizeStoryWorldMap(story), true);
+    deepEq(story.worldMap.startLocation, { x: 4, y: 4 });
+    deepEq(story.scenarios[0].worldMap, {
+        overrides: { '0,0': { name: 'Scenario' } },
+        startLocation: { x: 2, y: 5 }
+    });
+    deepEq(story.scenarios[1].worldMap, { overrides: {} });
+
+    // Idempotent: a second pass makes no changes.
+    assert.equal(UTILITY.normalizeStoryWorldMap(story), false);
+    // No story map -> legacy scenario snapshots are left for lazy diffing.
+    const noMap = { scenarios: [{ worldMap: { grid: [] } }] };
+    assert.equal(UTILITY.normalizeStoryWorldMap(noMap), false);
+    assert.equal(UTILITY.normalizeStoryWorldMap(null), false);
+});
+
 // ── Krea 2 KoboldCPP Model Helpers ──
 
 test('matchKreaModelFiles: matches stock Krea 2 Turbo files correctly', () => {

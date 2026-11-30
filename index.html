@@ -12812,7 +12812,18 @@
                 const rawCharacters = JSON.parse(JSON.stringify(currentState.characters || []));
                 const safeChatHistory = JSON.parse(JSON.stringify(currentState.chat_history || []));
                 const safeStaticEntries = JSON.parse(JSON.stringify(currentState.static_entries || []));
-                const safeWorldMap = JSON.parse(JSON.stringify(currentState.worldMap || {}));
+                const liveWorldMap = currentState.worldMap || {};
+                const liveGrid = Array.isArray(liveWorldMap.grid) ? liveWorldMap.grid : [];
+                // The narrative stores position + sparse layers; the story owns
+                // tile content. The full grid is a materialised read cache only.
+                const narrativeWorldMap = {
+                    currentLocation: JSON.parse(JSON.stringify(liveWorldMap.currentLocation || UTILITY.getDefaultStartLocation())),
+                    destination: JSON.parse(JSON.stringify(liveWorldMap.destination || { x: null, y: null })),
+                    path: JSON.parse(JSON.stringify(Array.isArray(liveWorldMap.path) ? liveWorldMap.path : [])),
+                    startLocation: JSON.parse(JSON.stringify(liveWorldMap.startLocation || UTILITY.getDefaultStartLocation())),
+                    overrides: JSON.parse(JSON.stringify(liveWorldMap.overrides || {})),
+                    annotations: JSON.parse(JSON.stringify(UTILITY.extractLocationAnnotations(liveGrid)))
+                };
                 const safeDynamicEntries = JSON.parse(JSON.stringify(currentState.dynamic_entries || []));
 
                 // Image Sanitization
@@ -12834,7 +12845,7 @@
                         chat_history: safeChatHistory,
                         messageCounter: currentState.messageCounter,
                         static_entries: safeStaticEntries,
-                        worldMap: safeWorldMap,
+                        worldMap: narrativeWorldMap,
                         character_stats: currentState.character_stats || {},
                         last_stat_deltas: currentState.last_stat_deltas || {},
                         // SWARM SETTINGS (Narrative Level)
@@ -12953,12 +12964,84 @@
                         }
 
                         // D. Commit
+                        this.syncStoryWorldMap(freshStory, currentState, liveGrid);
                         await DBService.saveStory(freshStory);
+                        if (currentState.worldMap) {
+                            currentState.worldMap.__dirtyContent = [];
+                            currentState.worldMap.__clearScenarioOverrides = false;
+                        }
                         console.log("Story saved successfully with settings.");
                     }
                 } catch (err) {
                     console.error("StoryService: Save Transaction Failed", err);
                 }
+            },
+
+            /**
+             * Writes dirty in-game location content through to the story layer.
+             * If the active scenario masks a tile with an override, the edit is
+             * written to the override instead so it is never silently hidden.
+             * Dirty flags are flushed by the caller only after a successful save.
+             * @param {Object} freshStory
+             * @param {Object} currentState
+             * @param {Array<Object>} liveGrid
+             */
+            syncStoryWorldMap(freshStory, currentState, liveGrid) {
+                if (!freshStory) return;
+                if (!freshStory.worldMap || !Array.isArray(freshStory.worldMap.grid) || freshStory.worldMap.grid.length === 0) {
+                    freshStory.worldMap = {
+                        grid: UTILITY.seedStoryMapFromNarratives([{ state: { worldMap: { grid: liveGrid } } }]),
+                        startLocation: UTILITY.getDefaultStartLocation(),
+                        updatedAt: new Date().toISOString()
+                    };
+                }
+
+                const liveMap = currentState.worldMap || {};
+                const dirty = Array.isArray(liveMap.__dirtyContent) ? liveMap.__dirtyContent : [];
+                const clearOverrides = liveMap.__clearScenarioOverrides === true;
+                const activeScenario = (freshStory.scenarios || []).find(s => s.id === currentState.scenarioId) || null;
+
+                const writeContent = (target, liveTile) => {
+                    if (!target || !liveTile) return;
+                    for (const field of UTILITY.LOCATION_CONTENT_FIELDS) {
+                        if (liveTile[field] !== undefined) target[field] = liveTile[field];
+                    }
+                };
+
+                const liveByKey = new Map();
+                for (const tile of (Array.isArray(liveGrid) ? liveGrid : [])) {
+                    if (tile && tile.coords) liveByKey.set(`${tile.coords.x},${tile.coords.y}`, tile);
+                }
+                const storyByKey = new Map();
+                for (const tile of freshStory.worldMap.grid) {
+                    if (tile && tile.coords) storyByKey.set(`${tile.coords.x},${tile.coords.y}`, tile);
+                }
+
+                const applyTile = (key) => {
+                    const liveTile = liveByKey.get(key);
+                    if (!liveTile) return;
+                    const overrides = activeScenario && activeScenario.worldMap
+                        ? activeScenario.worldMap.overrides
+                        : null;
+                    const override = overrides ? overrides[key] : null;
+                    if (override) {
+                        writeContent(override, liveTile);
+                    } else {
+                        writeContent(storyByKey.get(key), liveTile);
+                    }
+                };
+
+                if (dirty.includes('*')) {
+                    for (const key of liveByKey.keys()) applyTile(key);
+                } else {
+                    for (const key of dirty) applyTile(key);
+                }
+
+                if (clearOverrides && activeScenario && activeScenario.worldMap) {
+                    activeScenario.worldMap.overrides = {};
+                }
+
+                freshStory.worldMap.updatedAt = new Date().toISOString();
             },
 
             /**
@@ -13202,16 +13285,18 @@
 
                 // --- Build Narrative ---
                 const defaultScenario = newStory.scenarios[0];
-                defaultScenario.worldMap = {
+                newStory.worldMap = {
                     grid: JSON.parse(JSON.stringify(mapGrid)),
-                    currentLocation: { x: 4, y: 4 },
-                    destination: { x: null, y: null },
-                    path: []
+                    startLocation: UTILITY.getDefaultStartLocation(),
+                    updatedAt: now
                 };
+                defaultScenario.worldMap = { overrides: {} };
+                const demoStart = UTILITY.resolveScenarioStart(newStory, defaultScenario);
                 const newNarrative = {
                     id: UTILITY.uuid(),
                     name: `${defaultScenario.name} - Chat`,
                     last_modified: now,
+                    scenario_id: defaultScenario.id,
                     active_character_ids: [userId, narratorId, elaraId, kaelId],
                     state: {
                         chat_history: [],
@@ -13234,10 +13319,12 @@
                             }
                         ],
                         worldMap: {
-                            grid: mapGrid,
-                            currentLocation: { x: 4, y: 4 },
+                            currentLocation: { ...demoStart },
+                            startLocation: { ...demoStart },
                             destination: { x: null, y: null },
-                            path: []
+                            path: [],
+                            overrides: {},
+                            annotations: {}
                         },
                         livingPersonaCounters: {},
                         evolved_characters: {},
@@ -13361,17 +13448,26 @@
                 }
 
                 const activeIDs = scenario.active_character_ids || story.characters.map(c => c.id);
+                const startLocation = UTILITY.resolveScenarioStart(story, scenario);
 
                 const newNarrative = {
                     id: UTILITY.uuid(),
                     name: `${scenario.name} - Chat`,
                     last_modified: new Date().toISOString(),
+                    scenario_id: scenario.id,
                     active_character_ids: activeIDs,
                     state: {
                         chat_history: [],
                         messageCounter: 0,
                         static_entries: (scenario.static_entries && scenario.static_entries.length > 0) ? JSON.parse(JSON.stringify(scenario.static_entries)) : [{ id: UTILITY.uuid(), title: "World Overview", content: "The world." }],
-                        worldMap: scenario.worldMap ? JSON.parse(JSON.stringify(scenario.worldMap)) : { grid: UTILITY.createDefaultMapGrid(), currentLocation: { x: 4, y: 4 }, destination: { x: null, y: null }, path: [] },
+                        worldMap: {
+                            currentLocation: { ...startLocation },
+                            startLocation: { ...startLocation },
+                            destination: { x: null, y: null },
+                            path: [],
+                            overrides: {},
+                            annotations: {}
+                        },
                         gameState: {
                             resources: [],
                             relationships: [],
@@ -13706,30 +13802,136 @@
              * @returns {Promise<boolean>} - True if the narrative was changed.
              */
             async normalizeStoryLocationImages(narrative, storyId, options = {}) {
-                const grid = narrative && narrative.state && narrative.state.worldMap && narrative.state.worldMap.grid;
-                const plan = UTILITY.planLocationImageMigration(grid, storyId);
-                if (plan.length === 0) return false;
+                const map = narrative && narrative.state && narrative.state.worldMap;
+                if (!map) return false;
+                const gridPlan = UTILITY.planLocationImageMigration(map.grid, storyId);
+                const overridePlan = UTILITY.planOverrideImageMigration(map.overrides, storyId);
+                if (gridPlan.length === 0 && overridePlan.length === 0) return false;
 
                 let changed = false;
-                for (const item of plan) {
-                    const { location, sourceKey, targetKey } = item;
-
-                    if (sourceKey !== targetKey) {
-                        const targetExists = await DBService.getImage(targetKey);
+                const apply = async (item, assign) => {
+                    if (item.sourceKey !== item.targetKey) {
+                        const targetExists = await DBService.getImage(item.targetKey);
                         if (!targetExists) {
-                            const blob = await DBService.getImage(sourceKey);
+                            const blob = await DBService.getImage(item.sourceKey);
                             // Keep the old reference rather than silently losing the image.
-                            if (!blob) continue;
-                            await DBService.saveImage(targetKey, blob);
+                            if (!blob) return false;
+                            await DBService.saveImage(item.targetKey, blob);
                         }
                     }
+                    assign(`local_idb_${item.targetKey}`);
+                    return true;
+                };
 
-                    location.imageUrl = `local_idb_${targetKey}`;
-                    changed = true;
+                for (const item of gridPlan) {
+                    if (await apply(item, url => { item.location.imageUrl = url; })) changed = true;
+                }
+                for (const item of overridePlan) {
+                    if (await apply(item, url => { item.override.imageUrl = url; })) changed = true;
                 }
 
                 if (changed && options.persist !== false) {
                     await DBService.saveNarrative(narrative);
+                }
+                return changed;
+            },
+
+            /**
+             * Copies location images in a materialised grid into a story namespace.
+             * Used when duplicating a story so the copy owns independent blobs.
+             * @param {Array<Object>} grid
+             * @param {string} storyId
+             * @returns {Promise<boolean>}
+             */
+            async normalizeGridLocationImages(grid, storyId) {
+                const plan = UTILITY.planLocationImageMigration(grid, storyId);
+                if (plan.length === 0) return false;
+                let changed = false;
+                for (const item of plan) {
+                    if (item.sourceKey !== item.targetKey) {
+                        const targetExists = await DBService.getImage(item.targetKey);
+                        if (!targetExists) {
+                            const blob = await DBService.getImage(item.sourceKey);
+                            if (!blob) continue;
+                            await DBService.saveImage(item.targetKey, blob);
+                        }
+                    }
+                    item.location.imageUrl = `local_idb_${item.targetKey}`;
+                    changed = true;
+                }
+                return changed;
+            },
+
+            /**
+             * Copies location images in a sparse override map into a story namespace.
+             * @param {Object<string, Object>} overrides
+             * @param {string} storyId
+             * @returns {Promise<boolean>}
+             */
+            async normalizeOverrideLocationImages(overrides, storyId) {
+                const plan = UTILITY.planOverrideImageMigration(overrides, storyId);
+                if (plan.length === 0) return false;
+                let changed = false;
+                for (const item of plan) {
+                    if (item.sourceKey !== item.targetKey) {
+                        const targetExists = await DBService.getImage(item.targetKey);
+                        if (!targetExists) {
+                            const blob = await DBService.getImage(item.sourceKey);
+                            if (!blob) continue;
+                            await DBService.saveImage(item.targetKey, blob);
+                        }
+                    }
+                    item.override.imageUrl = `local_idb_${item.targetKey}`;
+                    changed = true;
+                }
+                return changed;
+            },
+
+            /**
+             * Ensures the story owns a canonical world map. Seeds it from the
+             * active narrative when missing, normalises legacy scenario shapes,
+             * and persists once. Returns true when the story was changed.
+             * @param {Object} story
+             * @param {Object|null} activeNarrative
+             * @returns {Promise<boolean>}
+             */
+            async ensureStoryWorldMap(story, activeNarrative) {
+                if (!story) return false;
+                let changed = false;
+
+                if (!story.worldMap || !Array.isArray(story.worldMap.grid) || story.worldMap.grid.length === 0) {
+                    // Preserve the active narrative's historical start point when
+                    // adopting an existing library; only fresh stories get (4,4).
+                    const legacyMap = activeNarrative && activeNarrative.state ? (activeNarrative.state.worldMap || {}) : {};
+                    const seededStart = legacyMap.startLocation || legacyMap.currentLocation || null;
+                    story.worldMap = {
+                        grid: UTILITY.seedStoryMapFromNarratives(activeNarrative ? [activeNarrative] : []),
+                        startLocation: UTILITY.resolveStartLocation(seededStart),
+                        updatedAt: new Date().toISOString()
+                    };
+                    changed = true;
+                }
+
+                if (UTILITY.normalizeStoryWorldMap(story)) changed = true;
+
+                // Re-home imported/legacy image references on the story and
+                // scenario layers, mirroring the narrative-layer migration.
+                if (story.worldMap && Array.isArray(story.worldMap.grid)) {
+                    if (await this.normalizeGridLocationImages(story.worldMap.grid, story.id)) changed = true;
+                }
+                for (const scenario of (story.scenarios || [])) {
+                    if (scenario && scenario.worldMap && scenario.worldMap.overrides) {
+                        if (await this.normalizeOverrideLocationImages(scenario.worldMap.overrides, story.id)) changed = true;
+                    }
+                }
+
+                if (changed) {
+                    await DBService.saveStory(story);
+                    const stub = (this.data.library.stories || []).find(s => s.id === story.id);
+                    if (stub) {
+                        stub.worldMap = story.worldMap;
+                        stub.scenarios = story.scenarios;
+                    }
                 }
                 return changed;
             },
@@ -13747,14 +13949,37 @@
                 if (!story) return [];
 
                 const referenced = new Set();
-                for (const stub of (story.narratives || [])) {
-                    const narrative = await DBService.getNarrative(stub.id);
-                    const grid = narrative && narrative.state && narrative.state.worldMap && narrative.state.worldMap.grid;
-                    if (!Array.isArray(grid)) continue;
-                    for (const location of grid) {
-                        const key = UTILITY.getLocationImageKey(location);
+                const addGrid = (grid) => {
+                    if (!Array.isArray(grid)) return;
+                    for (const tile of grid) {
+                        const key = UTILITY.getLocationImageKey(tile);
                         if (key) referenced.add(key);
                     }
+                };
+                const addOverrides = (overrides) => {
+                    if (!overrides || typeof overrides !== 'object') return;
+                    for (const override of Object.values(overrides)) {
+                        if (!override || typeof override.imageUrl !== 'string') continue;
+                        const parsed = UTILITY.parseLocationImageKey(override.imageUrl);
+                        if (parsed) referenced.add(parsed.key);
+                    }
+                };
+
+                // The story layer is the canonical source of tile images.
+                if (story.worldMap) addGrid(story.worldMap.grid);
+                // Scenario overrides may carry their own images.
+                for (const scenario of (story.scenarios || [])) {
+                    if (!scenario || !scenario.worldMap) continue;
+                    addOverrides(scenario.worldMap.overrides);
+                    addGrid(scenario.worldMap.grid); // legacy snapshot
+                }
+                // Narrative overrides and legacy grids.
+                for (const stub of (story.narratives || [])) {
+                    const narrative = await DBService.getNarrative(stub.id);
+                    const map = narrative && narrative.state && narrative.state.worldMap;
+                    if (!map) continue;
+                    addOverrides(map.overrides);
+                    addGrid(map.grid);
                 }
 
                 const allKeys = await DBService.getAllKeys('characterImages');
@@ -13810,9 +14035,30 @@
                     this.data.library.active_narrative_id = activeNarrative ? activeNarrative.id : null;
 
                     if (activeStory && activeNarrative) {
+                        // The story owns map content; make sure it exists before
+                        // materialising the narrative view.
+                        await this.ensureStoryWorldMap(activeStory, activeNarrative);
+
                         // Re-home legacy/foreign location images before the state is
                         // exposed to the renderer, so reads can trust imageUrl.
                         await this.normalizeStoryLocationImages(activeNarrative, activeStory.id);
+
+                        const activeScenario = (activeStory.scenarios || []).find(s => s.id === activeNarrative.scenario_id) || null;
+                        const storyGrid = activeStory.worldMap && Array.isArray(activeStory.worldMap.grid)
+                            ? activeStory.worldMap.grid
+                            : null;
+                        const narrativeMap = activeNarrative.state.worldMap || {};
+                        const materializedGrid = UTILITY.buildNarrativeMapGrid(
+                            storyGrid,
+                            UTILITY.getScenarioMapOverrides(activeScenario, storyGrid),
+                            narrativeMap.overrides || {},
+                            narrativeMap.annotations || UTILITY.extractLocationAnnotations(narrativeMap.grid)
+                        );
+                        const materializedWorldMap = {
+                            ...narrativeMap,
+                            grid: materializedGrid,
+                            startLocation: narrativeMap.startLocation || UTILITY.resolveScenarioStart(activeStory, activeScenario)
+                        };
 
                         const idList = activeNarrative.active_character_ids;
                         const activeIDs = (idList === null || idList === undefined)
@@ -13865,17 +14111,10 @@
 
                             characters: hydratedCharacters,
                             narrativeId: activeNarrative.id,
-                            narrativeName: activeNarrative.name
+                            narrativeName: activeNarrative.name,
+                            scenarioId: activeNarrative.scenario_id || null,
+                            worldMap: materializedWorldMap
                         };
-
-                        if (!this.data.activeNarrativeState.worldMap || !this.data.activeNarrativeState.worldMap.grid || this.data.activeNarrativeState.worldMap.grid.length === 0) {
-                            this.data.activeNarrativeState.worldMap = {
-                                grid: UTILITY.createDefaultMapGrid(),
-                                currentLocation: { x: 4, y: 4 },
-                                destination: { x: null, y: null },
-                                path: []
-                            };
-                        }
 
                         if (!this.data.activeNarrativeState.gameState) {
                             this.data.activeNarrativeState.gameState = {
@@ -21662,6 +21901,33 @@ EXECUTION DIRECTIVE: Your output MUST begin immediately with the opening tag <lo
             },
 
             /**
+             * Plans the migration of image URLs inside a sparse override map.
+             * Overrides are keyed by "x,y", so the coordinates come from the key
+             * and the image URL is parsed for its current namespace.
+             * @param {Object<string, Object>} overrides
+             * @param {string} storyId
+             * @returns {Array<{override: Object, sourceKey: string, targetKey: string}>}
+             */
+            planOverrideImageMigration(overrides, storyId) {
+                if (!overrides || typeof overrides !== 'object' || !storyId) return [];
+                const plan = [];
+                for (const key of Object.keys(overrides)) {
+                    const override = overrides[key];
+                    if (!override || typeof override.imageUrl !== 'string') continue;
+                    if (!override.imageUrl.startsWith('local_idb_location')) continue;
+
+                    const parsed = this.parseLocationImageKey(override.imageUrl);
+                    if (!parsed) continue;
+
+                    const targetKey = this.buildLocationImageKey(storyId, { x: parsed.x, y: parsed.y });
+                    if (!targetKey || parsed.key === targetKey) continue;
+
+                    plan.push({ override, sourceKey: parsed.key, targetKey });
+                }
+                return plan;
+            },
+
+            /**
              * Filters image keys to those that belong to a story and are no longer
              * referenced by any of its narratives. Legacy coordinate-only keys and
              * keys belonging to other stories are never returned.
@@ -21675,6 +21941,315 @@ EXECUTION DIRECTIVE: Your output MUST begin immediately with the opening tag <lo
                 const referenced = new Set(referencedKeys || []);
                 const prefix = `location::${storyId}::`;
                 return allKeys.filter(key => typeof key === 'string' && key.startsWith(prefix) && !referenced.has(key));
+            },
+
+            // ── Story-level world map (layered content) ──
+
+            /**
+             * The tile fields owned by the story layer. Everything else on a tile
+             * (local_static_entries, characters) is narrative-local annotation.
+             */
+            LOCATION_CONTENT_FIELDS: Object.freeze(['name', 'description', 'prompt', 'imageUrl']),
+
+            /**
+             * Returns a fresh default starting location. A new object is returned
+             * every call so callers can never mutate a shared singleton.
+             * @returns {{x: number, y: number}}
+             */
+            getDefaultStartLocation() {
+                return { x: 4, y: 4 };
+            },
+
+            /**
+             * Resolves the starting location for a new narrative.
+             * Scenario start overrides story start; both fall back to (4,4).
+             * @param {{x:number,y:number}|null} storyStart
+             * @param {{x:number,y:number}|null} scenarioStart
+             * @returns {{x: number, y: number}}
+             */
+            resolveStartLocation(storyStart, scenarioStart) {
+                const isValid = (c) => !!c && Number.isInteger(c.x) && Number.isInteger(c.y) &&
+                    c.x >= 0 && c.x < 8 && c.y >= 0 && c.y < 8;
+                if (isValid(scenarioStart)) return { x: scenarioStart.x, y: scenarioStart.y };
+                if (isValid(storyStart)) return { x: storyStart.x, y: storyStart.y };
+                return this.getDefaultStartLocation();
+            },
+
+            /**
+             * Copies only a tile's story-owned content fields.
+             * @param {Object|null} tile
+             * @returns {Object}
+             */
+            pickLocationContent(tile) {
+                const out = {};
+                if (!tile || typeof tile !== 'object') return out;
+                for (const field of this.LOCATION_CONTENT_FIELDS) {
+                    if (tile[field] !== undefined) out[field] = tile[field];
+                }
+                return out;
+            },
+
+            /**
+             * Merges a base tile with one or more content overrides.
+             * Later overrides win; only content fields are copied.
+             * @param {Object} baseTile
+             * @param {...Object} overrides
+             * @returns {Object}
+             */
+            resolveLocationContent(baseTile, ...overrides) {
+                const out = this.pickLocationContent(baseTile);
+                for (const override of overrides) {
+                    if (!override || typeof override !== 'object') continue;
+                    for (const field of this.LOCATION_CONTENT_FIELDS) {
+                        if (override[field] !== undefined) out[field] = override[field];
+                    }
+                }
+                return out;
+            },
+
+            /**
+             * Applies sparse content-override layers to a story grid.
+             * Each layer is `{ "x,y": { field: value } }`; later layers win.
+             * Returns a new grid and never mutates the input.
+             * @param {Array<Object>} storyGrid
+             * @param {...Object} overrideLayers
+             * @returns {Array<Object>}
+             */
+            applySparseLayers(storyGrid, ...overrideLayers) {
+                if (!Array.isArray(storyGrid)) return [];
+                const layers = overrideLayers.filter(layer => layer && typeof layer === 'object');
+                return storyGrid.map(tile => {
+                    if (!tile || !tile.coords) return tile;
+                    const key = `${tile.coords.x},${tile.coords.y}`;
+                    const merged = { ...tile };
+                    for (const layer of layers) {
+                        const override = layer[key];
+                        if (!override || typeof override !== 'object') continue;
+                        for (const field of this.LOCATION_CONTENT_FIELDS) {
+                            if (override[field] !== undefined) merged[field] = override[field];
+                        }
+                    }
+                    return merged;
+                });
+            },
+
+            /**
+             * Extracts the sparse content differences between a grid and a base
+             * grid. Used to normalise legacy scenario/narrative snapshots.
+             * @param {Array<Object>} grid
+             * @param {Array<Object>} baseGrid
+             * @returns {Object<string, Object>}
+             */
+            extractLocationOverrides(grid, baseGrid) {
+                const overrides = {};
+                if (!Array.isArray(grid)) return overrides;
+                const baseByKey = new Map();
+                if (Array.isArray(baseGrid)) {
+                    for (const tile of baseGrid) {
+                        if (tile && tile.coords) baseByKey.set(`${tile.coords.x},${tile.coords.y}`, tile);
+                    }
+                }
+                for (const tile of grid) {
+                    if (!tile || !tile.coords) continue;
+                    const key = `${tile.coords.x},${tile.coords.y}`;
+                    const base = baseByKey.get(key) || {};
+                    const delta = {};
+                    for (const field of this.LOCATION_CONTENT_FIELDS) {
+                        if (tile[field] === undefined) continue;
+                        if (tile[field] !== base[field]) delta[field] = tile[field];
+                    }
+                    if (Object.keys(delta).length > 0) overrides[key] = delta;
+                }
+                return overrides;
+            },
+
+            /**
+             * Extracts narrative-local annotations from a materialised grid.
+             * @param {Array<Object>} grid
+             * @returns {Object<string, Object>}
+             */
+            extractLocationAnnotations(grid) {
+                const annotations = {};
+                if (!Array.isArray(grid)) return annotations;
+                for (const tile of grid) {
+                    if (!tile || !tile.coords) continue;
+                    const key = `${tile.coords.x},${tile.coords.y}`;
+                    const annotation = {};
+                    if (Array.isArray(tile.local_static_entries) && tile.local_static_entries.length > 0) {
+                        annotation.local_static_entries = tile.local_static_entries;
+                    }
+                    if (Array.isArray(tile.characters) && tile.characters.length > 0) {
+                        annotation.characters = tile.characters;
+                    }
+                    if (Object.keys(annotation).length > 0) annotations[key] = annotation;
+                }
+                return annotations;
+            },
+
+            /**
+             * Applies sparse narrative annotations to a grid.
+             * @param {Array<Object>} grid
+             * @param {Object<string, Object>} annotations
+             * @returns {Array<Object>}
+             */
+            applyLocationAnnotations(grid, annotations) {
+                if (!Array.isArray(grid)) return [];
+                const source = annotations && typeof annotations === 'object' ? annotations : {};
+                return grid.map(tile => {
+                    if (!tile || !tile.coords) return tile;
+                    const key = `${tile.coords.x},${tile.coords.y}`;
+                    const annotation = source[key];
+                    if (!annotation || typeof annotation !== 'object') return tile;
+                    const merged = { ...tile };
+                    if (Array.isArray(annotation.local_static_entries)) {
+                        merged.local_static_entries = annotation.local_static_entries;
+                    }
+                    if (Array.isArray(annotation.characters)) {
+                        merged.characters = annotation.characters;
+                    }
+                    return merged;
+                });
+            },
+
+            /**
+             * Builds the materialised grid a narrative sees at runtime:
+             * story content, then scenario overrides, then narrative overrides,
+             * then narrative-local annotations.
+             * @param {Array<Object>} storyGrid
+             * @param {Object} scenarioOverrides
+             * @param {Object} narrativeOverrides
+             * @param {Object} annotations
+             * @returns {Array<Object>}
+             */
+            buildNarrativeMapGrid(storyGrid, scenarioOverrides, narrativeOverrides, annotations) {
+                const base = (Array.isArray(storyGrid) && storyGrid.length > 0)
+                    ? storyGrid
+                    : this.createDefaultMapGrid();
+                const layered = this.applySparseLayers(base, scenarioOverrides, narrativeOverrides);
+                return this.applyLocationAnnotations(layered, annotations);
+            },
+
+            /**
+             * Seeds a story grid from a set of narrative grids. Narratives are
+             * ordered most-recent-first and the first narrative with content for
+             * a tile wins. Gaps are filled from older narratives. Content only;
+             * annotations are intentionally discarded (they stay narrative-local).
+             * @param {Array<Object>} narratives
+             * @returns {Array<Object>}
+             */
+            seedStoryMapFromNarratives(narratives) {
+                const grid = this.createDefaultMapGrid();
+                const byKey = new Map(grid.map(tile => [`${tile.coords.x},${tile.coords.y}`, tile]));
+                const ordered = (Array.isArray(narratives) ? narratives : [])
+                    .filter(n => n && n.state && n.state.worldMap && Array.isArray(n.state.worldMap.grid))
+                    .sort((a, b) => new Date(b.last_modified || 0) - new Date(a.last_modified || 0));
+
+                const claimed = new Set();
+                for (const narrative of ordered) {
+                    for (const tile of narrative.state.worldMap.grid) {
+                        if (!tile || !tile.coords) continue;
+                        const key = `${tile.coords.x},${tile.coords.y}`;
+                        if (claimed.has(key)) continue;
+                        const hasContent = this.LOCATION_CONTENT_FIELDS.some(
+                            field => typeof tile[field] === 'string' && tile[field].trim() !== ''
+                        );
+                        if (!hasContent) continue;
+                        const target = byKey.get(key);
+                        if (target) {
+                            for (const field of this.LOCATION_CONTENT_FIELDS) {
+                                if (tile[field] !== undefined) target[field] = tile[field];
+                            }
+                        }
+                        claimed.add(key);
+                    }
+                }
+                return grid;
+            },
+
+            /**
+             * Returns a scenario's sparse content overrides, accepting both the
+             * current `{ overrides }` shape and the legacy full-snapshot shape.
+             * Legacy snapshots are diffed against the story grid on the fly.
+             * @param {Object|null} scenario
+             * @param {Array<Object>} storyGrid
+             * @returns {Object<string, Object>}
+             */
+            getScenarioMapOverrides(scenario, storyGrid) {
+                if (!scenario || !scenario.worldMap || typeof scenario.worldMap !== 'object') return {};
+                const map = scenario.worldMap;
+                if (map.overrides && typeof map.overrides === 'object') return map.overrides;
+                if (Array.isArray(map.grid)) return this.extractLocationOverrides(map.grid, storyGrid);
+                return {};
+            },
+
+            /**
+             * Resolves the starting location for a narrative spawned from a
+             * scenario. The scenario's explicit start wins; a legacy snapshot's
+             * `currentLocation` is honoured as the historical start.
+             * @param {Object} story
+             * @param {Object} scenario
+             * @returns {{x: number, y: number}}
+             */
+            resolveScenarioStart(story, scenario) {
+                const storyStart = story && story.worldMap ? story.worldMap.startLocation : null;
+                let scenarioStart = null;
+                if (scenario && scenario.worldMap && typeof scenario.worldMap === 'object') {
+                    scenarioStart = scenario.worldMap.startLocation || scenario.worldMap.currentLocation || null;
+                }
+                return this.resolveStartLocation(storyStart, scenarioStart);
+            },
+
+            /**
+             * Normalises story/scenario world-map shapes in place.
+             * - Ensures `story.worldMap.startLocation` is valid.
+             * - Converts legacy scenario full snapshots into sparse overrides
+             *   (only once a story grid exists, so the diff is meaningful).
+             * Returns true when anything changed, so callers can persist.
+             * @param {Object} story
+             * @returns {boolean}
+             */
+            normalizeStoryWorldMap(story) {
+                if (!story || typeof story !== 'object') return false;
+                let changed = false;
+
+                if (story.worldMap && Array.isArray(story.worldMap.grid)) {
+                    const start = this.resolveStartLocation(story.worldMap.startLocation);
+                    if (!story.worldMap.startLocation ||
+                        story.worldMap.startLocation.x !== start.x ||
+                        story.worldMap.startLocation.y !== start.y) {
+                        story.worldMap.startLocation = start;
+                        changed = true;
+                    }
+                }
+
+                if (Array.isArray(story.scenarios)) {
+                    const storyGrid = story.worldMap && Array.isArray(story.worldMap.grid)
+                        ? story.worldMap.grid
+                        : null;
+                    for (const scenario of story.scenarios) {
+                        if (!scenario || typeof scenario !== 'object') continue;
+                        if (!scenario.worldMap || typeof scenario.worldMap !== 'object') {
+                            scenario.worldMap = { overrides: {} };
+                            changed = true;
+                            continue;
+                        }
+                        if (Array.isArray(scenario.worldMap.grid)) {
+                            if (!storyGrid) continue; // leave legacy snapshots until a story grid exists
+                            const legacyStart = scenario.worldMap.startLocation || scenario.worldMap.currentLocation;
+                            const overrides = this.extractLocationOverrides(scenario.worldMap.grid, storyGrid);
+                            scenario.worldMap = { overrides };
+                            if (legacyStart && Number.isInteger(legacyStart.x) && Number.isInteger(legacyStart.y)) {
+                                scenario.worldMap.startLocation = { x: legacyStart.x, y: legacyStart.y };
+                            }
+                            changed = true;
+                        } else if (!scenario.worldMap.overrides || typeof scenario.worldMap.overrides !== 'object') {
+                            scenario.worldMap.overrides = {};
+                            changed = true;
+                        }
+                    }
+                }
+
+                return changed;
             },
 
             /**
@@ -25328,21 +25903,43 @@ Output Schema:
                     await addImage(`bg_${story.id}`, 'background_legacy');
                 }
 
-                // Scan World Map for location images. The stored imageUrl is authoritative.
-                if (narrative.state.worldMap && narrative.state.worldMap.grid) {
-                    for (const loc of narrative.state.worldMap.grid) {
+                // Scan World Map for location images. The story owns tile content;
+                // the narrative map is materialised for export.
+                const exportScenario = (story.scenarios || []).find(s => s.id === narrative.scenario_id) || null;
+                const storyGrid = (story.worldMap && Array.isArray(story.worldMap.grid)) ? story.worldMap.grid : null;
+                const narrativeMap = narrative.state.worldMap || {};
+                const baseGrid = storyGrid || (Array.isArray(narrativeMap.grid) ? narrativeMap.grid : null);
+                const exportGrid = baseGrid
+                    ? UTILITY.buildNarrativeMapGrid(
+                        baseGrid,
+                        UTILITY.getScenarioMapOverrides(exportScenario, storyGrid),
+                        narrativeMap.overrides || {},
+                        narrativeMap.annotations || UTILITY.extractLocationAnnotations(narrativeMap.grid)
+                    )
+                    : null;
+
+                const addMapImages = async (grid, prefix) => {
+                    if (!Array.isArray(grid)) return;
+                    for (const loc of grid) {
                         const coords = loc.coords || { x: 0, y: 0 };
                         const locKey = UTILITY.getLocationImageKey(loc);
                         if (locKey) {
-                            await addImage(locKey, `loc_${coords.x}_${coords.y}`);
+                            await addImage(locKey, `${prefix}_${coords.x}_${coords.y}`);
                         } else if (loc.imageUrl && !loc.imageUrl.startsWith('http')) {
                             // Legacy/foreign reference: addImage strips the local_idb_ prefix.
-                            await addImage(loc.imageUrl, `loc_${coords.x}_${coords.y}_ref`);
+                            await addImage(loc.imageUrl, `${prefix}_${coords.x}_${coords.y}_ref`);
                         } else if (!loc.imageUrl) {
                             // Very old saves that predate imageUrl bookkeeping.
-                            await addImage(`location::${coords.x},${coords.y}`, `loc_${coords.x}_${coords.y}`);
+                            await addImage(`location::${coords.x},${coords.y}`, `${prefix}_${coords.x}_${coords.y}`);
                         }
                     }
+                };
+
+                await addMapImages(exportGrid, 'loc');
+                // The story map itself travels in the story JSON, so its images
+                // must be in the manifest too.
+                if (storyGrid && storyGrid !== exportGrid) {
+                    await addMapImages(storyGrid, 'story_loc');
                 }
 
                 // 3. Export Visual Event Images from Chat History
@@ -25961,7 +26558,7 @@ Output Schema:
                             dynamic_entries: [],
                             example_dialogue: exampleDialogue,
                             static_entries: staticEntries,
-                            worldMap: { grid: UTILITY.createDefaultMapGrid(), currentLocation: { x: 4, y: 4 }, destination: { x: null, y: null }, path: [] },
+                            worldMap: { overrides: {} },
                             prompts: UTILITY.getDefaultSystemPrompts()
                         };
                         story.scenarios.push(newScenario);
@@ -25972,6 +26569,7 @@ Output Schema:
                     // NARRATIVE CREATION (One per unique chat history)
                     const narrative = this._createEmptyEllipsisNarrative(scenario.title || "Imported Chat");
                     const activeScenario = story.scenarios.find(s => s.id === scenarioId);
+                    narrative.scenario_id = activeScenario.id;
                     narrative.active_character_ids = activeScenario.active_character_ids;
 
                     // 1. Initial Message
@@ -26114,7 +26712,7 @@ Output Schema:
                         prompts: JSON.parse(JSON.stringify(promptSnapshot)),
                         example_dialogue: JSON.parse(JSON.stringify(exampleDialogue)),
                         static_entries: JSON.parse(JSON.stringify(staticEntries)),
-                        worldMap: { grid: UTILITY.createDefaultMapGrid(), currentLocation: { x: 4, y: 4 }, destination: { x: null, y: null }, path: [] }
+                        worldMap: { overrides: {} }
                     });
                 });
                 const narrative = this._createEmptyEllipsisNarrative("Imported Chat");
@@ -26122,6 +26720,7 @@ Output Schema:
                 narrative.state.static_entries = JSON.parse(JSON.stringify(staticEntries));
                 if (exampleDialogue.length > 0) narrative.state.chat_history.push(...JSON.parse(JSON.stringify(exampleDialogue)));
                 const firstScenario = story.scenarios[0];
+                if (firstScenario) narrative.scenario_id = firstScenario.id;
                 if (firstScenario && firstScenario.message) {
                     narrative.state.chat_history.push({
                         character_id: aiChar.id,
@@ -26329,7 +26928,14 @@ Output Schema:
                     state: {
                         chat_history: [], messageCounter: 0, static_entries: [],
                         narrative_timeline: [], relationship_matrix: [], journal_entries: [],
-                        worldMap: { grid: UTILITY.createDefaultMapGrid(), currentLocation: { x: 4, y: 4 }, destination: { x: null, y: null }, path: [] },
+                        worldMap: {
+                            currentLocation: UTILITY.getDefaultStartLocation(),
+                            startLocation: UTILITY.getDefaultStartLocation(),
+                            destination: { x: null, y: null },
+                            path: [],
+                            overrides: {},
+                            annotations: {}
+                        },
                         gameState: {
                             resources: [],
                             relationships: [],
@@ -31407,11 +32013,11 @@ Output Schema:
                 const pendingMove = (typeof WorldController !== 'undefined') ? WorldController.RUNTIME.pendingMove : null;
                 const worldMap = (state && state.worldMap && Array.isArray(state.worldMap.grid)) ? state.worldMap : {
                     grid: UTILITY.createDefaultMapGrid(),
-                    currentLocation: { x: 4, y: 4 },
+                    currentLocation: UTILITY.getDefaultStartLocation(),
                     destination: { x: null, y: null },
                     path: []
                 };
-                const currentLocation = worldMap.currentLocation || { x: 4, y: 4 };
+                const currentLocation = worldMap.currentLocation || UTILITY.getDefaultStartLocation();
                 const container = document.getElementById('world-map-modal-content');
                 const storyId = UTILITY.getActiveStoryId(state);
 
@@ -40965,6 +41571,16 @@ Write only the descriptive paragraphs.`;
                     return;
                 }
 
+                // Scenarios use sparse map layers; make sure the shape is valid.
+                const savedScenario = story.scenarios.find(sc => sc.id === scenarioId);
+                if (savedScenario) {
+                    if (!savedScenario.worldMap || typeof savedScenario.worldMap !== 'object') {
+                        savedScenario.worldMap = { overrides: {} };
+                    } else if (!savedScenario.worldMap.overrides || typeof savedScenario.worldMap.overrides !== 'object') {
+                        savedScenario.worldMap.overrides = {};
+                    }
+                }
+
                 story.last_modified = new Date().toISOString();
 
                 const saved = await DBService.saveStory(story);
@@ -41150,7 +41766,16 @@ Write only the descriptive paragraphs.`;
                     (newStory.dynamic_entries || []).forEach(e => e.id = UTILITY.uuid());
 
                     // 5.5 Clone location images into the new story namespace so the
-                    // duplicated story is independent of the original.
+                    // duplicated story is independent of the original. The story
+                    // map is canonical; scenarios and narratives are sparse layers.
+                    if (newStory.worldMap && Array.isArray(newStory.worldMap.grid)) {
+                        await StateManager.normalizeGridLocationImages(newStory.worldMap.grid, newStory.id);
+                    }
+                    for (const scenario of (newStory.scenarios || [])) {
+                        if (scenario && scenario.worldMap && scenario.worldMap.overrides) {
+                            await StateManager.normalizeOverrideLocationImages(scenario.worldMap.overrides, newStory.id);
+                        }
+                    }
                     for (const newNarrative of newNarratives) {
                         await StateManager.normalizeStoryLocationImages(newNarrative, newStory.id, { persist: false });
                     }
@@ -41916,12 +42541,28 @@ Write only the descriptive paragraphs.`;
                     const exampleDialogue = (narrative.state.chat_history || []).filter(m => m.isHidden);
                     let activeIDs = narrative.active_character_ids || (story.characters || []).map(c => c.id);
 
+                    const storyGrid = (story.worldMap && Array.isArray(story.worldMap.grid)) ? story.worldMap.grid : null;
+                    const narrativeMap = narrative.state.worldMap || {};
+                    const narrativeScenario = (story.scenarios || []).find(s => s.id === narrative.scenario_id) || null;
+                    const materialized = UTILITY.buildNarrativeMapGrid(
+                        storyGrid,
+                        UTILITY.getScenarioMapOverrides(narrativeScenario, storyGrid),
+                        narrativeMap.overrides || {},
+                        narrativeMap.annotations || UTILITY.extractLocationAnnotations(narrativeMap.grid)
+                    );
+                    const elevatedMap = {
+                        overrides: UTILITY.extractLocationOverrides(materialized, storyGrid),
+                        startLocation: JSON.parse(JSON.stringify(
+                            narrativeMap.startLocation || narrativeMap.currentLocation || UTILITY.getDefaultStartLocation()
+                        ))
+                    };
+
                     const newScenario = {
                         id: UTILITY.uuid(),
                         name: `${narrative.name} (Scenario)`,
                         message: firstMessage ? firstMessage.content : "The story continues...",
                         static_entries: JSON.parse(JSON.stringify(narrative.state.static_entries || [])),
-                        worldMap: JSON.parse(JSON.stringify(narrative.state.worldMap || {})),
+                        worldMap: elevatedMap,
                         example_dialogue: JSON.parse(JSON.stringify(exampleDialogue)),
                         active_character_ids: activeIDs,
                         // Snapshot dynamic entries and prompts from current story settings
@@ -42695,22 +43336,28 @@ Write only the descriptive paragraphs.`;
 
                         // 3. Create Scenario
                         // Scenario should capture the state of the story *at this moment*, including the new lore and active characters.
-                        let originalWorldMap = story.scenarios[0]?.worldMap || story.narratives[0]?.state?.worldMap;
-                        let resolvedWorldMap;
-                        if (originalWorldMap) {
-                            try {
-                                resolvedWorldMap = JSON.parse(JSON.stringify(originalWorldMap));
-                            } catch (e) {
-                                console.warn("Failed to parse existing worldMap, creating default:", e);
-                            }
-                        }
-                        if (!resolvedWorldMap || !resolvedWorldMap.grid) {
-                            resolvedWorldMap = {
-                                grid: UTILITY.createDefaultMapGrid(),
-                                currentLocation: { x: 4, y: 4 },
-                                destination: { x: null, y: null },
-                                path: []
+                        const sourceMap = story.scenarios[0]?.worldMap || story.narratives[0]?.state?.worldMap;
+                        let storyGrid = (story.worldMap && Array.isArray(story.worldMap.grid)) ? story.worldMap.grid : null;
+                        if (!storyGrid) {
+                            story.worldMap = {
+                                grid: (sourceMap && Array.isArray(sourceMap.grid))
+                                    ? JSON.parse(JSON.stringify(sourceMap.grid))
+                                    : UTILITY.createDefaultMapGrid(),
+                                startLocation: UTILITY.getDefaultStartLocation(),
+                                updatedAt: new Date().toISOString()
                             };
+                            storyGrid = story.worldMap.grid;
+                        }
+
+                        let scenarioOverrides = {};
+                        let scenarioStart = null;
+                        if (sourceMap) {
+                            if (Array.isArray(sourceMap.grid)) {
+                                scenarioOverrides = UTILITY.extractLocationOverrides(sourceMap.grid, storyGrid);
+                            } else if (sourceMap.overrides && typeof sourceMap.overrides === 'object') {
+                                scenarioOverrides = JSON.parse(JSON.stringify(sourceMap.overrides));
+                            }
+                            scenarioStart = sourceMap.startLocation || sourceMap.currentLocation || null;
                         }
 
                         const newScenario = {
@@ -42720,21 +43367,33 @@ Write only the descriptive paragraphs.`;
                             active_character_ids: activeIds, // Valid mixed list
                             static_entries: [...story.static_entries], // Snapshot ALL lore (Old + New)
                             dynamic_entries: [...story.dynamic_entries],
-                            worldMap: resolvedWorldMap
+                            worldMap: {
+                                overrides: scenarioOverrides,
+                                ...(scenarioStart ? { startLocation: scenarioStart } : {})
+                            }
                         };
 
                         story.scenarios.push(newScenario);
                         story.last_modified = new Date().toISOString();
 
                         // 4. Create Narrative (Jumpstart)
+                        const jumpStart = UTILITY.resolveScenarioStart(story, newScenario);
                         const newNarrative = {
                             id: UTILITY.uuid(), name: `${newScenario.name}`,
                             last_modified: new Date().toISOString(),
+                            scenario_id: newScenario.id,
                             active_character_ids: newScenario.active_character_ids,
                             state: {
                                 chat_history: [], messageCounter: 1,
                                 static_entries: [...newScenario.static_entries],
-                                worldMap: newScenario.worldMap || {}
+                                worldMap: {
+                                    currentLocation: { ...jumpStart },
+                                    startLocation: { ...jumpStart },
+                                    destination: { x: null, y: null },
+                                    path: [],
+                                    overrides: {},
+                                    annotations: {}
+                                }
                             }
                         };
 
@@ -42925,23 +43584,37 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
 
                     // FINAL SAVE
                     updateUI(100, "Finalizing...");
+                    draft.worldMap = {
+                        grid: JSON.parse(JSON.stringify(grid)),
+                        startLocation: UTILITY.getDefaultStartLocation(),
+                        updatedAt: new Date().toISOString()
+                    };
                     const newScenario = {
                         id: UTILITY.uuid(), name: concept.scenario_name || "The Beginning", message: firstMsg,
                         active_character_ids: draft.characters.map(c => c.id),
                         static_entries: JSON.parse(JSON.stringify(draft.static_entries)), dynamic_entries: [], example_dialogue: [],
-                        worldMap: { grid: grid, currentLocation: { x: 4, y: 4 }, destination: { x: null, y: null }, path: [] },
+                        worldMap: { overrides: {} },
                         prompts: UTILITY.getDefaultSystemPrompts()
                     };
                     draft.scenarios.push(newScenario);
 
+                    const architectStart = UTILITY.resolveScenarioStart(draft, newScenario);
                     const newNarrative = {
                         id: UTILITY.uuid(), name: `${newScenario.name} - Chat`,
                         last_modified: new Date().toISOString(),
+                        scenario_id: newScenario.id,
                         active_character_ids: draft.characters.map(c => c.id),
                         state: {
                             chat_history: [], messageCounter: 1,
                             static_entries: JSON.parse(JSON.stringify(newScenario.static_entries)),
-                            worldMap: JSON.parse(JSON.stringify(newScenario.worldMap))
+                            worldMap: {
+                                currentLocation: { ...architectStart },
+                                startLocation: { ...architectStart },
+                                destination: { x: null, y: null },
+                                path: [],
+                                overrides: {},
+                                annotations: {}
+                            }
                         }
                     };
 
@@ -50983,6 +51656,7 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                     const reactiveLoc = state.worldMap && state.worldMap.grid && state.worldMap.grid.find(l => l.coords.x === location.coords.x && l.coords.y === location.coords.y);
                     if (reactiveLoc) {
                         reactiveLoc.imageUrl = `local_idb_${imgKey}`;
+                        this.markLocationContentDirty(reactiveLoc.coords.x, reactiveLoc.coords.y);
                     }
 
                     // Persist to IndexedDB
@@ -51125,6 +51799,7 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                                         targetLoc.prompt = generatedLoc.prompt || "";
                                         targetLoc.local_static_entries = generatedLoc.local_static_entries || [];
                                         targetLoc.characters = generatedLoc.characters || [];
+                                        this.markLocationContentDirty(targetLoc.coords.x, targetLoc.coords.y);
                                         batchUpdatedCount++;
                                         allGeneratedNames.push(targetLoc.name);
 
@@ -51505,7 +52180,10 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
 
                     const grid = state.worldMap.grid;
                     const location = grid.find(loc => loc.coords.x === Number(x) && loc.coords.y === Number(y));
-                    if (location) location.imageUrl = `local_idb_${locationKey}`;
+                    if (location) {
+                        location.imageUrl = `local_idb_${locationKey}`;
+                        this.markLocationContentDirty(location.coords.x, location.coords.y);
+                    }
 
                     // Refresh the new modal
                     UIManager.renderLocationDetailsModal();
@@ -51535,6 +52213,33 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
             },
 
             /**
+             * Marks a tile's content as edited so the next save writes it through
+             * to the story (or the active scenario override).
+             * @param {number} x
+             * @param {number} y
+             */
+            markLocationContentDirty(x, y) {
+                const state = ReactiveStore.state;
+                if (!state || !state.worldMap) return;
+                if (!Array.isArray(state.worldMap.__dirtyContent)) state.worldMap.__dirtyContent = [];
+                const list = state.worldMap.__dirtyContent;
+                if (list.includes('*')) return;
+                const key = `${x},${y}`;
+                if (!list.includes(key)) list.push(key);
+            },
+
+            /**
+             * Marks the whole map as edited. Used by clear/regenerate, which also
+             * clear the active scenario's overrides so the new map is visible.
+             */
+            markAllLocationContentDirty() {
+                const state = ReactiveStore.state;
+                if (!state || !state.worldMap) return;
+                state.worldMap.__dirtyContent = ['*'];
+                state.worldMap.__clearScenarioOverrides = true;
+            },
+
+            /**
              * Updates a field of the selected location (debounced).
              * @param {string} field - The field to update.
              * @param {string} value - The new value.
@@ -51549,6 +52254,9 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
 
                 if (locationInGrid) {
                     locationInGrid[field] = value;
+                    if (UTILITY.LOCATION_CONTENT_FIELDS.includes(field)) {
+                        this.markLocationContentDirty(selected.coords.x, selected.coords.y);
+                    }
                 }
             }, 500),
 
@@ -51564,10 +52272,12 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
 
                 const state = ReactiveStore.state;
                 const storyId = UTILITY.getActiveStoryId(state);
+                const start = state.worldMap.startLocation || UTILITY.getDefaultStartLocation();
                 state.worldMap.grid = UTILITY.createDefaultMapGrid();
-                state.worldMap.currentLocation = { x: 4, y: 4 };
+                state.worldMap.currentLocation = { ...start };
                 state.worldMap.destination = { x: null, y: null };
                 state.worldMap.path = [];
+                this.markAllLocationContentDirty();
                 this.RUNTIME.selectedMapTile = null;
 
                 UIManager.renderWorldMapModal();
@@ -51697,13 +52407,15 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                         if (btn) btn.innerHTML = `<span class="text-[10px] font-bold">${current}/${total}</span>`;
                     });
                     state.worldMap.grid = newGrid;
-                    state.worldMap.currentLocation = { x: 4, y: 4 };
+                    const start = state.worldMap.startLocation || UTILITY.getDefaultStartLocation();
+                    state.worldMap.currentLocation = { ...start };
                     state.worldMap.destination = { x: null, y: null };
                     state.worldMap.path = [];
+                    this.markAllLocationContentDirty();
 
                     // 4.5 Try to Generate Location Characters for starting tile
                     if (state.enableLocationCharacters !== false) {
-                        const startLoc = state.worldMap.grid.find(loc => loc.coords.x === 4 && loc.coords.y === 4);
+                        const startLoc = state.worldMap.grid.find(loc => loc.coords.x === start.x && loc.coords.y === start.y);
                         if (startLoc && (!startLoc.characters || startLoc.characters.length === 0)) {
                             this.generateLocationCharacters(startLoc, true);
                         }
