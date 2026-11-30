@@ -4807,7 +4807,7 @@
 
     <!-- Story World Map Editor: author the story-wide map template -->
     <!-- [UI:MODAL:STORY_MAP] -->
-    <div id="story-map-modal" class="fixed inset-0 z-[55] items-center justify-center hidden p-2 sm:p-4">
+    <div id="story-map-modal" class="fixed inset-0 z-[60] items-center justify-center hidden p-2 sm:p-4">
         <div class="modal-overlay absolute inset-0 bg-black/60 backdrop-blur-sm" data-action="story-map-cancel"></div>
         <div id="story-map-modal-content"
             class="bg-gray-800/90 backdrop-blur-md rounded-xl shadow-2xl w-full max-w-6xl h-[90vh] max-h-[90vh] relative flex flex-col overflow-hidden border border-gray-700/80">
@@ -44543,8 +44543,8 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 const start = this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation();
                 const isStart = start.x === x && start.y === y;
                 const imagePreview = src
-                    ? `<div class="w-full h-32 rounded-lg bg-cover bg-center border border-gray-700" style="background-image: url('${UTILITY.safeStyleUrl(src)}');"></div>`
-                    : `<div class="w-full h-32 rounded-lg border border-dashed border-gray-700 bg-black/30 flex items-center justify-center text-xs text-gray-500">No image yet</div>`;
+                    ? `<div class="w-24 h-16 flex-shrink-0 rounded-lg bg-cover bg-center border border-gray-700" style="background-image: url('${UTILITY.safeStyleUrl(src)}');"></div>`
+                    : `<div class="w-24 h-16 flex-shrink-0 rounded-lg border border-dashed border-gray-700 bg-black/30 flex items-center justify-center text-[10px] text-gray-500">No image</div>`;
 
                 return `
                     <div class="flex items-start justify-between gap-3 mb-4">
@@ -44564,13 +44564,13 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                         placeholder="e.g., The Shattered Keep">
 
                     <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-description">Description</label>
-                    <textarea id="story-map-description" rows="3"
+                    <textarea id="story-map-description" rows="2"
                         data-action="story-map-field" data-field="description" data-x="${x}" data-y="${y}"
                         class="w-full bg-black/40 border border-gray-600 p-2 rounded-md mb-3 text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
                         placeholder="What a traveller sees and feels here.">${UTILITY.escapeHTML(tile.description || '')}</textarea>
 
                     <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-prompt">Environment Prompt</label>
-                    <textarea id="story-map-prompt" rows="4"
+                    <textarea id="story-map-prompt" rows="2"
                         data-action="story-map-field" data-field="prompt" data-x="${x}" data-y="${y}"
                         class="w-full bg-black/40 border border-gray-600 p-2 rounded-md mb-2 text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
                         placeholder="Sensory detail used for narration and image generation.">${UTILITY.escapeHTML(tile.prompt || '')}</textarea>
@@ -44581,13 +44581,15 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                     </button>
 
                     <label class="block text-xs font-bold text-gray-400 mb-1">Image</label>
-                    ${imagePreview}
-                    <div class="flex gap-2 mt-2">
-                        <label class="flex-1 cursor-pointer text-xs font-bold py-2 rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-center transition-colors">
-                            Upload Image
-                            <input type="file" accept="image/*" class="hidden" data-action="story-map-image" data-x="${x}" data-y="${y}">
-                        </label>
-                        ${tile.imageUrl ? `<button type="button" data-action="story-map-remove-image" data-x="${x}" data-y="${y}" class="text-xs font-bold px-3 py-2 rounded bg-red-900/50 hover:bg-red-800 border border-red-700/60 text-red-200 transition-colors">Remove</button>` : ''}
+                    <div class="flex items-start gap-3">
+                        ${imagePreview}
+                        <div class="flex-1 flex flex-col gap-2">
+                            <label class="cursor-pointer text-xs font-bold py-2 rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-center transition-colors">
+                                Upload Image
+                                <input type="file" accept="image/*" class="hidden" data-action="story-map-image" data-x="${x}" data-y="${y}">
+                            </label>
+                            ${tile.imageUrl ? `<button type="button" data-action="story-map-remove-image" data-x="${x}" data-y="${y}" class="text-xs font-bold py-2 rounded bg-red-900/50 hover:bg-red-800 border border-red-700/60 text-red-200 transition-colors">Remove Image</button>` : ''}
+                        </div>
                     </div>
                 `;
             },
@@ -44615,12 +44617,14 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                             </div>
                         </div>
 
-                        <div class="flex-grow overflow-y-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-3 gap-4 min-h-0">
-                            <div class="lg:col-span-2">
-                                <div class="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-                                    ${this._gridHtml()}
+                        <div class="flex-grow overflow-y-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
+                            <div class="flex flex-col items-center">
+                                <div class="w-full max-w-md">
+                                    <div class="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                                        ${this._gridHtml()}
+                                    </div>
+                                    <p class="text-[11px] text-gray-500 mt-2">Click a tile to edit it. Indigo badges mark tiles overridden by one or more scenarios.</p>
                                 </div>
-                                <p class="text-[11px] text-gray-500 mt-2">Click a tile to edit it. Indigo badges mark tiles overridden by one or more scenarios.</p>
                             </div>
                             <div class="bg-black/20 rounded-lg p-4 border border-gray-700/60 overflow-y-auto">
                                 ${this._detailsHtml()}

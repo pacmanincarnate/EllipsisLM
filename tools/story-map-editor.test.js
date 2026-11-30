@@ -128,6 +128,25 @@ test('story details exposes a World Map button wired to the controller', () => {
     assert.match(ui.openStoryDetails, /World Map/);
 });
 
+test('the story map modal z-index ships in the compiled stylesheet', () => {
+    const modalTag = html.match(/<div id="story-map-modal"[^>]*>/);
+    assert.ok(modalTag, 'the story map modal must exist');
+    const classAttr = modalTag[0].match(/class="([^"]*)"/);
+    assert.ok(classAttr, 'the modal must declare classes');
+    const zClass = classAttr[1].split(/\s+/).find(c => c.startsWith('z-'));
+    assert.ok(zClass, 'the modal must declare a z-index utility');
+
+    const escaped = '.' + zClass.replace(/([!"'()\[\]{}#%&*+,./;<=>?@\\^`|~:])/g, '\\$1');
+    const css = fs.readFileSync(path.resolve(__dirname, '..', 'electron', 'tailwind.css'), 'utf8');
+    assert.ok(
+        css.includes(escaped),
+        `electron/tailwind.css is missing ${escaped}; run npm run build:css so the modal paints above the library`
+    );
+
+    const pkg = require('../package.json');
+    assert.match(pkg.scripts['build:css'] || '', /tailwindcss/);
+});
+
 test('the open action is registered with ActionHandler', () => {
     assert.match(html, /ActionHandler\.register\(\s*['"]open-story-map['"]/);
     assert.match(html, /ActionHandler\.register\(\s*['"]story-map-save['"]/);

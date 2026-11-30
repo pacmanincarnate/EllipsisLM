@@ -13,6 +13,7 @@
     "test:kobold:live": "node tools/live-kobold-smoke.js",
     "test:extensive": "node test.js && node tools/check-map.test.js && node tools/electron-kobold.test.js && node tools/kobold-e2e.test.js && node tools/scenario-editor.test.js && node tools/ai-timeout-e2e.test.js && node tools/custom-provider.test.js && node tools/custom-provider-e2e.test.js && node tools/worldmap-image-isolation.test.js && node tools/cyoa-resume.test.js && node tools/story-map-editor.test.js",
     "test:all": "npm run test:extensive",
+    "build:css": "tailwindcss -c tailwind.config.js -i electron/tailwind-input.css -o electron/tailwind.css --minify",
     "dist": "electron-builder --win --publish never",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:linux": "electron-builder --linux --publish never",
