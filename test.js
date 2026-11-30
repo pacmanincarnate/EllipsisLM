@@ -3520,6 +3520,113 @@ test('resolveLocationImageUrl: honors existing non-empty imageUrl and falls back
     assert.equal(UTILITY.resolveLocationImageUrl(emptyLoc), null);
 });
 
+// ── Story-scoped location image keys ──
+
+test('buildLocationImageKey: scopes keys by story and coordinates', () => {
+    assert.equal(UTILITY.buildLocationImageKey('story-1', { x: 4, y: 4 }), 'location::story-1::4,4');
+    // Every narrative in a story resolves the same coordinate to the same key.
+    assert.equal(
+        UTILITY.buildLocationImageKey('story-1', { x: 4, y: 4 }),
+        UTILITY.buildLocationImageKey('story-1', { x: 4, y: 4 })
+    );
+    // Different stories stay isolated.
+    assert.notEqual(
+        UTILITY.buildLocationImageKey('story-1', { x: 4, y: 4 }),
+        UTILITY.buildLocationImageKey('story-2', { x: 4, y: 4 })
+    );
+    assert.equal(UTILITY.buildLocationImageKey('', { x: 4, y: 4 }), null);
+    assert.equal(UTILITY.buildLocationImageKey('story-1', null), null);
+    assert.equal(UTILITY.buildLocationImageKey('story-1', { x: '4', y: 4 }), null);
+});
+
+test('parseLocationImageKey: parses story-scoped and legacy URLs', () => {
+    deepEq(
+        UTILITY.parseLocationImageKey('local_idb_location::story-1::4,5'),
+        { key: 'location::story-1::4,5', storyId: 'story-1', x: 4, y: 5 }
+    );
+    deepEq(
+        UTILITY.parseLocationImageKey('local_idb_location::4,5'),
+        { key: 'location::4,5', storyId: null, x: 4, y: 5 }
+    );
+    deepEq(
+        UTILITY.parseLocationImageKey('location::story-1::0,7'),
+        { key: 'location::story-1::0,7', storyId: 'story-1', x: 0, y: 7 }
+    );
+    assert.equal(UTILITY.parseLocationImageKey('https://example.com/a.png'), null);
+    assert.equal(UTILITY.parseLocationImageKey('local_idb_location::story-1::bad'), null);
+    assert.equal(UTILITY.parseLocationImageKey('location::::4,4'), null);
+    assert.equal(UTILITY.parseLocationImageKey(null), null);
+});
+
+test('getLocationImageKey: derives the IndexedDB key from imageUrl', () => {
+    assert.equal(
+        UTILITY.getLocationImageKey({ imageUrl: 'local_idb_location::story-1::4,4' }),
+        'location::story-1::4,4'
+    );
+    assert.equal(
+        UTILITY.getLocationImageKey({ imageUrl: 'local_idb_location::4,4' }),
+        'location::4,4'
+    );
+    assert.equal(UTILITY.getLocationImageKey({ imageUrl: 'https://example.com/a.png' }), null);
+    assert.equal(UTILITY.getLocationImageKey({}), null);
+    assert.equal(UTILITY.getLocationImageKey(null), null);
+});
+
+test('planLocationImageMigration: re-homes legacy and foreign keys to the active story', () => {
+    const grid = [
+        { coords: { x: 4, y: 4 }, imageUrl: 'local_idb_location::4,4' },
+        { coords: { x: 5, y: 5 }, imageUrl: 'local_idb_location::story-2::5,5' },
+        { coords: { x: 6, y: 6 }, imageUrl: 'local_idb_location::story-1::6,6' },
+        { coords: { x: 7, y: 7 }, imageUrl: 'https://example.com/a.png' }
+    ];
+
+    const plan = UTILITY.planLocationImageMigration(grid, 'story-1');
+    assert.equal(plan.length, 2);
+    assert.equal(plan[0].location, grid[0]);
+    assert.equal(plan[0].sourceKey, 'location::4,4');
+    assert.equal(plan[0].targetKey, 'location::story-1::4,4');
+    assert.equal(plan[1].sourceKey, 'location::story-2::5,5');
+    assert.equal(plan[1].targetKey, 'location::story-1::5,5');
+
+    deepEq(UTILITY.planLocationImageMigration(grid, ''), []);
+    deepEq(UTILITY.planLocationImageMigration(null, 'story-1'), []);
+});
+
+test('location image migration round-trips a legacy URL to a story-scoped key', () => {
+    const location = { coords: { x: 3, y: 2 }, imageUrl: 'local_idb_location::3,2' };
+    const plan = UTILITY.planLocationImageMigration([location], 'story-9');
+
+    // The migration plan rewrites the same location object in place when applied.
+    location.imageUrl = `local_idb_${plan[0].targetKey}`;
+
+    assert.equal(UTILITY.getLocationImageKey(location), 'location::story-9::3,2');
+    // A second pass is a no-op: the key is already in the right namespace.
+    deepEq(UTILITY.planLocationImageMigration([location], 'story-9'), []);
+});
+
+test('filterStoryLocationImageKeys: only prunes unreferenced keys in the story namespace', () => {
+    const allKeys = [
+        'location::story-1::1,1',
+        'location::story-1::2,2',
+        'location::story-2::1,1',
+        'location::1,1',
+        'character-1'
+    ];
+    const referenced = new Set(['location::story-1::1,1']);
+
+    deepEq(
+        UTILITY.filterStoryLocationImageKeys(allKeys, 'story-1', referenced),
+        ['location::story-1::2,2']
+    );
+    // Arrays work too.
+    deepEq(
+        UTILITY.filterStoryLocationImageKeys(allKeys, 'story-1', ['location::story-1::1,1']),
+        ['location::story-1::2,2']
+    );
+    deepEq(UTILITY.filterStoryLocationImageKeys(allKeys, ''), []);
+    deepEq(UTILITY.filterStoryLocationImageKeys(null, 'story-1'), []);
+});
+
 // ── Krea 2 KoboldCPP Model Helpers ──
 
 test('matchKreaModelFiles: matches stock Krea 2 Turbo files correctly', () => {

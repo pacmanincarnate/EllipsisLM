@@ -13316,6 +13316,7 @@
 
                 await Promise.all([...deleteNarrativePromises, ...deleteImagePromises]);
                 await DBService.deleteStory(storyId);
+                await StateManager.deleteStoryLocationImages(storyId);
             },
 
             /**
@@ -13331,6 +13332,9 @@
                 await DBService.deleteNarrative(narrativeId);
                 story.narratives = story.narratives.filter(n => n.id !== narrativeId);
                 await DBService.saveStory(story);
+                // Location images are shared by the whole story, so only remove
+                // ones that no remaining narrative references.
+                await StateManager.pruneStoryLocationImages(storyId);
                 return story;
             },
 
@@ -13693,6 +13697,106 @@
             getLibrary() { return this.data.library; },
 
             /**
+             * Normalizes a narrative's location image URLs to story-scoped keys.
+             * Copies blobs from legacy or foreign keys when needed, then rewrites
+             * `imageUrl` so reads always resolve to the active story's namespace.
+             * @param {Object} narrative
+             * @param {string} storyId
+             * @param {{persist?: boolean}} [options]
+             * @returns {Promise<boolean>} - True if the narrative was changed.
+             */
+            async normalizeStoryLocationImages(narrative, storyId, options = {}) {
+                const grid = narrative && narrative.state && narrative.state.worldMap && narrative.state.worldMap.grid;
+                const plan = UTILITY.planLocationImageMigration(grid, storyId);
+                if (plan.length === 0) return false;
+
+                let changed = false;
+                for (const item of plan) {
+                    const { location, sourceKey, targetKey } = item;
+
+                    if (sourceKey !== targetKey) {
+                        const targetExists = await DBService.getImage(targetKey);
+                        if (!targetExists) {
+                            const blob = await DBService.getImage(sourceKey);
+                            // Keep the old reference rather than silently losing the image.
+                            if (!blob) continue;
+                            await DBService.saveImage(targetKey, blob);
+                        }
+                    }
+
+                    location.imageUrl = `local_idb_${targetKey}`;
+                    changed = true;
+                }
+
+                if (changed && options.persist !== false) {
+                    await DBService.saveNarrative(narrative);
+                }
+                return changed;
+            },
+
+            /**
+             * Deletes story-scoped location images that no narrative in the story
+             * references anymore. Legacy coordinate-only keys are left untouched
+             * because their ownership cannot be determined safely.
+             * @param {string} storyId
+             * @returns {Promise<string[]>} - The deleted image keys.
+             */
+            async pruneStoryLocationImages(storyId) {
+                if (!storyId) return [];
+                const story = await DBService.getStory(storyId);
+                if (!story) return [];
+
+                const referenced = new Set();
+                for (const stub of (story.narratives || [])) {
+                    const narrative = await DBService.getNarrative(stub.id);
+                    const grid = narrative && narrative.state && narrative.state.worldMap && narrative.state.worldMap.grid;
+                    if (!Array.isArray(grid)) continue;
+                    for (const location of grid) {
+                        const key = UTILITY.getLocationImageKey(location);
+                        if (key) referenced.add(key);
+                    }
+                }
+
+                const allKeys = await DBService.getAllKeys('characterImages');
+                const stale = UTILITY.filterStoryLocationImageKeys(allKeys, storyId, referenced);
+                for (const key of stale) {
+                    await DBService.deleteImage(key);
+                    this.evictWorldImageCache(key);
+                }
+                return stale;
+            },
+
+            /**
+             * Deletes every story-scoped location image for a story.
+             * Used when the story itself is deleted.
+             * @param {string} storyId
+             * @returns {Promise<string[]>} - The deleted image keys.
+             */
+            async deleteStoryLocationImages(storyId) {
+                if (!storyId) return [];
+                const allKeys = await DBService.getAllKeys('characterImages');
+                const prefix = `location::${storyId}::`;
+                const doomed = allKeys.filter(key => typeof key === 'string' && key.startsWith(prefix));
+                for (const key of doomed) {
+                    await DBService.deleteImage(key);
+                    this.evictWorldImageCache(key);
+                }
+                return doomed;
+            },
+
+            /**
+             * Revokes and removes a cached world image object URL.
+             * @param {string} key
+             */
+            evictWorldImageCache(key) {
+                if (typeof UIManager === 'undefined' || !UIManager.RUNTIME || !UIManager.RUNTIME.worldImageCache) return;
+                const cache = UIManager.RUNTIME.worldImageCache;
+                if (!cache[key]) return;
+                try { URL.revokeObjectURL(cache[key]); } catch (e) { }
+                delete cache[key];
+            },
+
+            /**
              * Loads the library and hydrates the active narrative state.
              * @returns {Promise<void>}
              */
@@ -13706,6 +13810,10 @@
                     this.data.library.active_narrative_id = activeNarrative ? activeNarrative.id : null;
 
                     if (activeStory && activeNarrative) {
+                        // Re-home legacy/foreign location images before the state is
+                        // exposed to the renderer, so reads can trust imageUrl.
+                        await this.normalizeStoryLocationImages(activeNarrative, activeStory.id);
+
                         const idList = activeNarrative.active_character_ids;
                         const activeIDs = (idList === null || idList === undefined)
                             ? new Set((activeStory.characters || []).map(c => c.id))
@@ -21454,6 +21562,122 @@ EXECUTION DIRECTIVE: Your output MUST begin immediately with the opening tag <lo
             },
 
             /**
+             * Builds the IndexedDB key for a location image.
+             * Location images are scoped to the story (not the narrative), so every
+             * narrative in a story shares the same image for the same coordinates.
+             * @param {string} storyId
+             * @param {{x: number, y: number}} coords
+             * @returns {string|null}
+             */
+            buildLocationImageKey(storyId, coords) {
+                if (!storyId || typeof storyId !== 'string') return null;
+                if (!coords || !Number.isFinite(coords.x) || !Number.isFinite(coords.y)) return null;
+                return `location::${storyId}::${coords.x},${coords.y}`;
+            },
+
+            /**
+             * Parses a location image URL or key into its parts.
+             * Supports the story-scoped format and the legacy coordinate-only format:
+             *   local_idb_location::<storyId>::<x>,<y>
+             *   local_idb_location::<x>,<y>            (legacy)
+             * @param {string} imageUrl
+             * @returns {{key: string, storyId: string|null, x: number, y: number}|null}
+             */
+            parseLocationImageKey(imageUrl) {
+                if (typeof imageUrl !== 'string' || imageUrl.trim() === '') return null;
+                const key = imageUrl.startsWith('local_idb_') ? imageUrl.slice('local_idb_'.length) : imageUrl;
+                if (!key.startsWith('location::')) return null;
+
+                const parts = key.split('::');
+                if (parts.length !== 2 && parts.length !== 3) return null;
+                if (parts.length === 3 && !parts[1]) return null;
+
+                const coordPart = parts[parts.length - 1];
+                const match = /^(\d+),(\d+)$/.exec(coordPart);
+                if (!match) return null;
+
+                return {
+                    key,
+                    storyId: parts.length === 3 ? parts[1] : null,
+                    x: Number(match[1]),
+                    y: Number(match[2])
+                };
+            },
+
+            /**
+             * Returns the IndexedDB key for a location's local image, if any.
+             * Reads the key from `imageUrl`; never reconstructs it from coordinates.
+             * @param {Object|null} location
+             * @returns {string|null}
+             */
+            getLocationImageKey(location) {
+                if (!location || typeof location.imageUrl !== 'string') return null;
+                if (!location.imageUrl.startsWith('local_idb_location')) return null;
+                const parsed = this.parseLocationImageKey(location.imageUrl);
+                return parsed ? parsed.key : null;
+            },
+
+            /**
+             * Resolves the story id used to namespace location images.
+             * @param {Object|null} state - The active narrative state.
+             * @returns {string|null}
+             */
+            getActiveStoryId(state) {
+                if (state && typeof state.id === 'string' && state.id) return state.id;
+                if (typeof StateManager !== 'undefined' && StateManager.getLibrary) {
+                    const library = StateManager.getLibrary();
+                    if (library && library.active_story_id) return library.active_story_id;
+                }
+                try {
+                    return localStorage.getItem('active_story_id');
+                } catch (e) {
+                    return null;
+                }
+            },
+
+            /**
+             * Plans the migration of location image URLs to story-scoped keys.
+             * Pure: does not touch IndexedDB. Returns one entry per location that
+             * still points at a legacy or foreign key.
+             * @param {Array<Object>} grid
+             * @param {string} storyId
+             * @returns {Array<{location: Object, sourceKey: string, targetKey: string}>}
+             */
+            planLocationImageMigration(grid, storyId) {
+                if (!Array.isArray(grid) || !storyId) return [];
+                const plan = [];
+                for (const location of grid) {
+                    if (!location || typeof location.imageUrl !== 'string') continue;
+                    if (!location.imageUrl.startsWith('local_idb_location')) continue;
+
+                    const parsed = this.parseLocationImageKey(location.imageUrl);
+                    if (!parsed) continue;
+
+                    const targetKey = this.buildLocationImageKey(storyId, location.coords);
+                    if (!targetKey || parsed.key === targetKey) continue;
+
+                    plan.push({ location, sourceKey: parsed.key, targetKey });
+                }
+                return plan;
+            },
+
+            /**
+             * Filters image keys to those that belong to a story and are no longer
+             * referenced by any of its narratives. Legacy coordinate-only keys and
+             * keys belonging to other stories are never returned.
+             * @param {string[]} allKeys
+             * @param {string} storyId
+             * @param {Set<string>|string[]} referencedKeys
+             * @returns {string[]}
+             */
+            filterStoryLocationImageKeys(allKeys, storyId, referencedKeys) {
+                if (!Array.isArray(allKeys) || !storyId) return [];
+                const referenced = new Set(referencedKeys || []);
+                const prefix = `location::${storyId}::`;
+                return allKeys.filter(key => typeof key === 'string' && key.startsWith(prefix) && !referenced.has(key));
+            },
+
+            /**
              * Matches filenames in a directory to the three required Krea 2 Turbo components:
              * 1. DiT model (GGUF)
              * 2. Text Encoder / Vision-Language model (Qwen-VL / CLIP GGUF, supporting official, abliterated, or uncensored finetunes)
@@ -25104,15 +25328,19 @@ Output Schema:
                     await addImage(`bg_${story.id}`, 'background_legacy');
                 }
 
-                // Scan World Map for location images (assuming they are keys)
+                // Scan World Map for location images. The stored imageUrl is authoritative.
                 if (narrative.state.worldMap && narrative.state.worldMap.grid) {
                     for (const loc of narrative.state.worldMap.grid) {
-                        const locKey = `location::${loc.coords.x},${loc.coords.y}`;
-                        // Try explicit key
-                        await addImage(locKey, `loc_${loc.coords.x}_${loc.coords.y}`);
-                        // Try URL if present
-                        if (loc.imageUrl && !loc.imageUrl.startsWith('http')) {
-                            await addImage(loc.imageUrl, `loc_${loc.coords.x}_${loc.coords.y}_ref`);
+                        const coords = loc.coords || { x: 0, y: 0 };
+                        const locKey = UTILITY.getLocationImageKey(loc);
+                        if (locKey) {
+                            await addImage(locKey, `loc_${coords.x}_${coords.y}`);
+                        } else if (loc.imageUrl && !loc.imageUrl.startsWith('http')) {
+                            // Legacy/foreign reference: addImage strips the local_idb_ prefix.
+                            await addImage(loc.imageUrl, `loc_${coords.x}_${coords.y}_ref`);
+                        } else if (!loc.imageUrl) {
+                            // Very old saves that predate imageUrl bookkeeping.
+                            await addImage(`location::${coords.x},${coords.y}`, `loc_${coords.x}_${coords.y}`);
                         }
                     }
                 }
@@ -30499,8 +30727,8 @@ Output Schema:
                 if (state.worldMap && state.worldMap.grid) {
                     const startLoc = state.worldMap.grid.find(l => l.coords.x === currentX && l.coords.y === currentY);
                     if (startLoc) {
-                        const locationKey = `location::${currentX},${currentY}`;
-                        if (UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[locationKey]) {
+                        const locationKey = UTILITY.getLocationImageKey(startLoc);
+                        if (locationKey && UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[locationKey]) {
                             backgroundUrl = UIManager.RUNTIME.worldImageCache[locationKey];
                         } else if (startLoc.imageUrl) {
                             if (startLoc.imageUrl.startsWith('local_idb_location')) {
@@ -30537,8 +30765,8 @@ Output Schema:
                     if (state.worldMap && state.worldMap.grid) {
                         const startLoc = state.worldMap.grid.find(l => l.coords.x === playbackX && l.coords.y === playbackY);
                         if (startLoc) {
-                            const locationKey = `location::${playbackX},${playbackY}`;
-                            if (UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[locationKey]) {
+                            const locationKey = UTILITY.getLocationImageKey(startLoc);
+                            if (locationKey && UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[locationKey]) {
                                 backgroundUrl = UIManager.RUNTIME.worldImageCache[locationKey];
                             } else if (startLoc.imageUrl) {
                                 if (startLoc.imageUrl.startsWith('local_idb_location')) {
@@ -30566,8 +30794,8 @@ Output Schema:
                                 if (loc) {
                                     playbackX = loc.coords.x;
                                     playbackY = loc.coords.y;
-                                    const locationKey = `location::${playbackX},${playbackY}`;
-                                    if (UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[locationKey]) {
+                                    const locationKey = UTILITY.getLocationImageKey(loc);
+                                    if (locationKey && UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[locationKey]) {
                                         backgroundUrl = UIManager.RUNTIME.worldImageCache[locationKey];
                                     } else if (loc.imageUrl) {
                                         if (loc.imageUrl.startsWith('local_idb_location')) {
@@ -31016,10 +31244,10 @@ Output Schema:
                 if (state.worldMap && state.worldMap.grid.length > 0 && state.worldMap.currentLocation) {
                     const currentLoc = state.worldMap.grid.find(loc => loc.coords.x === state.worldMap.currentLocation.x && loc.coords.y === state.worldMap.currentLocation.y);
                     if (currentLoc) {
-                        const locationKey = `location::${currentLoc.coords.x},${currentLoc.coords.y}`;
+                        const locationKey = UTILITY.getLocationImageKey(currentLoc);
                         UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
 
-                        if (UIManager.RUNTIME.worldImageCache[locationKey]) {
+                        if (locationKey && UIManager.RUNTIME.worldImageCache[locationKey]) {
                             backgroundUrl = UIManager.RUNTIME.worldImageCache[locationKey];
                         }
                         else if (currentLoc.imageUrl && !currentLoc.imageUrl.startsWith('local_idb_location')) {
@@ -31139,13 +31367,11 @@ Output Schema:
             async hydrateLocationImage(locationUrl) {
                 if (!locationUrl || !locationUrl.startsWith('local_idb_')) return;
 
-                // key logic: remove the prefix?
-                // In handleWorldMapLocationImageUpload: 
-                // key = `location::${x},${y}`
-                // saved url = `local_idb_location::${x},${y}`
-                // So key = locationUrl.replace('local_idb_', '')
-
-                const key = locationUrl.replace('local_idb_', ''); // "location::4,4"
+                // The stored URL is authoritative: local_idb_<dbKey>.
+                // Never reconstruct the key from coordinates.
+                const parsed = UTILITY.parseLocationImageKey(locationUrl);
+                const key = parsed ? parsed.key : null;
+                if (!key) return;
 
                 // Avoid double fetching
                 UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
@@ -31187,6 +31413,7 @@ Output Schema:
                 };
                 const currentLocation = worldMap.currentLocation || { x: 4, y: 4 };
                 const container = document.getElementById('world-map-modal-content');
+                const storyId = UTILITY.getActiveStoryId(state);
 
                 let contentHTML = '';
                 // Only use columns for "Move" tab. "World Map" tab is now full width grid.
@@ -31202,9 +31429,9 @@ Output Schema:
                             const location = worldMap.grid.find(loc => loc.coords.x === x && loc.coords.y === y);
                             let imageSrc = '';
                             if (location) {
-                                const locationKey = `location::${x},${y}`;
+                                const locationKey = UTILITY.getLocationImageKey(location);
                                 UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
-                                if (UIManager.RUNTIME.worldImageCache[locationKey]) {
+                                if (locationKey && UIManager.RUNTIME.worldImageCache[locationKey]) {
                                     imageSrc = UIManager.RUNTIME.worldImageCache[locationKey];
                                 } else if (location.imageUrl) {
                                     if (location.imageUrl.startsWith('local_idb_location')) {
@@ -31218,7 +31445,7 @@ Output Schema:
                             }
                             const bgImage = imageSrc ? `background-image: url('${UTILITY.safeStyleUrl(imageSrc)}');` : '';
                             const isGenerating = (typeof WorldController !== 'undefined' && WorldController.RUNTIME.generatingTiles && WorldController.RUNTIME.generatingTiles.has(`${x},${y}`));
-                            const isPainting = (typeof WorldController !== 'undefined' && WorldController.RUNTIME.generatingImages && WorldController.RUNTIME.generatingImages.has(`location::${x},${y}`));
+                            const isPainting = (typeof WorldController !== 'undefined' && WorldController.RUNTIME.generatingImages && WorldController.RUNTIME.generatingImages.has(UTILITY.buildLocationImageKey(storyId, { x, y })));
                             let classList = ['aspect-square', 'rounded-lg', 'flex', 'items-center', 'justify-center', 'text-center', 'p-2', 'text-white', 'relative', 'overflow-hidden', 'bg-cover', 'bg-center', 'transition-all'];
 
                             if (isCenter) classList.push('bg-teal-800/80', 'ring-2', 'ring-teal-300');
@@ -31279,9 +31506,9 @@ Output Schema:
                             // 1. Resolve Image for Edit Tab
                             let imageSrc = '';
                             if (location) {
-                                const locationKey = `location::${x},${y}`;
+                                const locationKey = UTILITY.getLocationImageKey(location);
                                 UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
-                                if (UIManager.RUNTIME.worldImageCache[locationKey]) {
+                                if (locationKey && UIManager.RUNTIME.worldImageCache[locationKey]) {
                                     imageSrc = UIManager.RUNTIME.worldImageCache[locationKey];
                                 } else if (location.imageUrl) {
                                     if (location.imageUrl.startsWith('local_idb_location')) {
@@ -31295,7 +31522,7 @@ Output Schema:
                             }
 
                             const isGenerating = (typeof WorldController !== 'undefined' && WorldController.RUNTIME.generatingTiles && WorldController.RUNTIME.generatingTiles.has(`${x},${y}`));
-                            const isPainting = (typeof WorldController !== 'undefined' && WorldController.RUNTIME.generatingImages && WorldController.RUNTIME.generatingImages.has(`location::${x},${y}`));
+                            const isPainting = (typeof WorldController !== 'undefined' && WorldController.RUNTIME.generatingImages && WorldController.RUNTIME.generatingImages.has(UTILITY.buildLocationImageKey(storyId, { x, y })));
                             let classList = [
                                 'aspect-square', 'rounded', 'cursor-pointer', 'text-xs', 'p-1', 'overflow-hidden', 'leading-tight',
                                 'flex', 'items-center', 'justify-center', 'text-center', 'transition-all', 'duration-200',
@@ -31401,7 +31628,7 @@ Output Schema:
                 // 1. Resolve Image Source (Lazy Load & Cache)
                 const x = selectedMapTile.coords.x;
                 const y = selectedMapTile.coords.y;
-                const imgKey = `location::${x},${y}`;
+                const imgKey = UTILITY.getLocationImageKey(selectedMapTile);
                 let visualSrc = null;
 
                 // Ensure cache object exists
@@ -31409,9 +31636,9 @@ Output Schema:
 
                 if (selectedMapTile.imageUrl) {
                     if (selectedMapTile.imageUrl.startsWith('local_idb_')) {
-                        if (UIManager.RUNTIME.worldImageCache[imgKey]) {
+                        if (imgKey && UIManager.RUNTIME.worldImageCache[imgKey]) {
                             visualSrc = UIManager.RUNTIME.worldImageCache[imgKey];
-                        } else {
+                        } else if (imgKey) {
                             DBService.getImage(imgKey).then(blob => {
                                 if (blob) {
                                     UIManager.RUNTIME.worldImageCache[imgKey] = URL.createObjectURL(blob);
@@ -40921,6 +41148,12 @@ Write only the descriptive paragraphs.`;
                     });
 
                     (newStory.dynamic_entries || []).forEach(e => e.id = UTILITY.uuid());
+
+                    // 5.5 Clone location images into the new story namespace so the
+                    // duplicated story is independent of the original.
+                    for (const newNarrative of newNarratives) {
+                        await StateManager.normalizeStoryLocationImages(newNarrative, newStory.id, { persist: false });
+                    }
 
                     // 6. Save all new data to DB
                     await DBService.saveStory(newStory);
@@ -50695,7 +50928,9 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
              */
             async generateLocationImage(location) {
                 if (!location) return;
-                const imgKey = `location::${location.coords.x},${location.coords.y}`;
+                const state = ReactiveStore.state || {};
+                const imgKey = UTILITY.buildLocationImageKey(UTILITY.getActiveStoryId(state), location.coords);
+                if (!imgKey) return;
 
                 // Prevent duplicate concurrent requests for the same tile
                 if (this.RUNTIME.generatingImages.has(imgKey)) {
@@ -50720,7 +50955,6 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                 try {
                     // Build a descriptive image prompt from the location data using the 6-dimension Environment Art Director formula
                     const promptContent = (location.prompt || '').trim() || (location.description || '').trim();
-                    const state = ReactiveStore.state || {};
                     const genreContext = (state.tags && Array.isArray(state.tags) && state.tags.length > 0) ? state.tags.join(', ') : 'environment';
                     const imagePrompt = `Cinematic environment concept art, wide establishing shot. Setting: ${location.name || 'Landscape'}. Details: ${promptContent}. Genre aesthetic: ${genreContext}. Atmospheric perspective, dramatic volumetric lighting, highly detailed textures, matte painting style, 8k resolution, photorealistic Unreal Engine 5 render.`.substring(0, 500);
                     const negativePrompt = 'people, characters, faces, persons, human figures, crowds, text, watermark, signature, low quality, blurry, distorted, nsfw, nude';
@@ -51256,16 +51490,22 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                 UIManager.showLoadingSpinner('Processing location image...');
                 try {
                     const blob = await ImageProcessor.processImageAsBlob(file);
-                    const locationKey = `location::${x},${y}`;
+                    const state = ReactiveStore.state;
+                    const locationKey = UTILITY.buildLocationImageKey(
+                        UTILITY.getActiveStoryId(state),
+                        { x: Number(x), y: Number(y) }
+                    );
+                    if (!locationKey) throw new Error('Unable to resolve the active story for this location image.');
+
                     await DBService.saveImage(locationKey, blob);
 
                     UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
                     if (UIManager.RUNTIME.worldImageCache[locationKey]) URL.revokeObjectURL(UIManager.RUNTIME.worldImageCache[locationKey]);
                     UIManager.RUNTIME.worldImageCache[locationKey] = URL.createObjectURL(blob);
 
-                    const grid = ReactiveStore.state.worldMap.grid;
-                    const location = grid.find(loc => loc.coords.x === x && loc.coords.y === y);
-                    if (location) location.imageUrl = `local_idb_location::${x},${y}`;
+                    const grid = state.worldMap.grid;
+                    const location = grid.find(loc => loc.coords.x === Number(x) && loc.coords.y === Number(y));
+                    if (location) location.imageUrl = `local_idb_${locationKey}`;
 
                     // Refresh the new modal
                     UIManager.renderLocationDetailsModal();
@@ -51323,6 +51563,7 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                 if (!proceed) return;
 
                 const state = ReactiveStore.state;
+                const storyId = UTILITY.getActiveStoryId(state);
                 state.worldMap.grid = UTILITY.createDefaultMapGrid();
                 state.worldMap.currentLocation = { x: 4, y: 4 };
                 state.worldMap.destination = { x: null, y: null };
@@ -51331,6 +51572,11 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
 
                 UIManager.renderWorldMapModal();
                 UIManager.applyStyling();
+
+                if (storyId) {
+                    await ReactiveStore.forceSave();
+                    await StateManager.pruneStoryLocationImages(storyId);
+                }
             },
 
             /**
@@ -51434,6 +51680,7 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                 if (!proceed) return;
 
                 const state = ReactiveStore.state;
+                const storyId = UTILITY.getActiveStoryId(state);
                 const btn = event.target.closest('button');
                 if (btn) { btn.disabled = true; btn.innerHTML = '...'; }
 
@@ -51465,6 +51712,11 @@ Return ONLY the physical description. Write in the 3rd person. No preamble.`;
                     this.RUNTIME.selectedMapTile = null;
                     UIManager.renderWorldMapModal();
                     UIManager.applyStyling();
+
+                    if (storyId) {
+                        await ReactiveStore.forceSave();
+                        await StateManager.pruneStoryLocationImages(storyId);
+                    }
                 } catch (e) {
                     alert(e.message);
                 } finally {
