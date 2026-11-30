@@ -35087,11 +35087,7 @@ Output Schema:
                         if (typeof ReactiveStore.forceSave === 'function') ReactiveStore.forceSave();
 
                         if (e.target.checked) {
-                            const lastMsg = state.chat_history && state.chat_history[state.chat_history.length - 1];
-                            const userChar = (state.characters || []).find(c => c.is_user);
-                            if (lastMsg && lastMsg.type === 'chat' && lastMsg.character_id !== userChar?.id) {
-                                NarrativeController.generateResponseOptions();
-                            }
+                            NarrativeController.maybeGenerateResponseOptions();
                         } else {
                             const container = document.getElementById('response-options-container');
                             if (container) {
@@ -45176,15 +45172,55 @@ tag1, tag2, tag3 (comma separated list)
                 const chatWindow = document.getElementById('chat-window');
                 if (chatWindow) chatWindow.scrollTop = chatWindow.scrollHeight;
 
-                // Trigger Response Options if enabled (and it's the last AI message)
-                const isLatestMessage = targetMessageIndex === null || targetMessageIndex === state.chat_history.length - 1;
-                if (isLatestMessage && state.enableResponseOptions) {
-                    const lastMsg = state.chat_history[state.chat_history.length - 1];
-                    const userChar = state.characters.find(c => c.is_user);
-                    if (lastMsg && lastMsg.character_id !== userChar?.id) {
-                        this.generateResponseOptions();
-                    }
+                // Trigger Response Options if enabled (and it's the last AI message).
+                // Compare against the last visible chat turn, not the literal final
+                // history entry: a lore reveal or system event may have been appended
+                // after the character's reply.
+                const lastChatMsg = this._getLastVisibleChatMessage();
+                const isLatestMessage = targetMessageIndex === null ||
+                    (lastChatMsg && state.chat_history[targetMessageIndex] === lastChatMsg);
+                if (isLatestMessage) {
+                    this.maybeGenerateResponseOptions();
                 }
+            },
+
+            /**
+             * Returns the most recent visible chat message, skipping trailing
+             * non-chat entries (lore reveals, system events) and hidden messages.
+             *
+             * CYOA options belong to the last real character turn, so a trailing
+             * lore reveal must not hide the fact that the character spoke last.
+             *
+             * @returns {Object|null}
+             */
+            _getLastVisibleChatMessage() {
+                const history = (ReactiveStore.state && ReactiveStore.state.chat_history) || [];
+                for (let i = history.length - 1; i >= 0; i--) {
+                    const msg = history[i];
+                    if (msg && msg.type === 'chat' && !msg.isHidden) return msg;
+                }
+                return null;
+            },
+
+            /**
+             * Generates CYOA options when the last visible chat turn came from a
+             * character. Used after sending, after loading a story, and when the
+             * Response Options toggle is switched on.
+             *
+             * @returns {boolean} - Whether generation was started.
+             */
+            maybeGenerateResponseOptions() {
+                const state = ReactiveStore.state;
+                if (!state || !state.enableResponseOptions) return false;
+
+                const lastMsg = this._getLastVisibleChatMessage();
+                if (!lastMsg) return false;
+
+                const userChar = (state.characters || []).find(c => c.is_user);
+                if (lastMsg.character_id === userChar?.id) return false;
+
+                this.generateResponseOptions();
+                return true;
             },
 
             /**
@@ -45195,15 +45231,9 @@ tag1, tag2, tag3 (comma separated list)
                 if (!state.enableResponseOptions) return;
                 if (!this._isModelConfigured(state)) return;
 
-                // Find the absolute LAST CHAT message by traversing backwards
-                let lastMsg = null;
-                for (let i = state.chat_history.length - 1; i >= 0; i--) {
-                    if (state.chat_history[i].type === 'chat' && !state.chat_history[i].isHidden) {
-                        lastMsg = state.chat_history[i];
-                        break;
-                    }
-                }
-
+                // Find the absolute LAST CHAT message, skipping trailing lore
+                // reveals, system events, and hidden entries.
+                const lastMsg = this._getLastVisibleChatMessage();
                 if (!lastMsg) return;
 
                 const userChar = state.characters.find(c => c.is_user);
@@ -53606,13 +53636,11 @@ Relationship | Alistair & Elara | Alistair has started to trust Elara after she 
                         setTimeout(() => NarrativeController.initializeStats(), 500);
                     }
 
-                    // Generate CYOA options on load if enabled and last message is from AI
+                    // Generate CYOA options on load if enabled and the last visible
+                    // chat turn came from a character. A trailing lore reveal or
+                    // system event must not suppress the options.
                     if (state.enableResponseOptions && state.chat_history && state.chat_history.length > 0) {
-                        const lastMsg = state.chat_history[state.chat_history.length - 1];
-                        const userChar = (state.characters || []).find(c => c.is_user);
-                        if (lastMsg && lastMsg.type === 'chat' && lastMsg.character_id !== userChar?.id) {
-                            setTimeout(() => NarrativeController.generateResponseOptions(), 1000); // 1s delay to let UI settle
-                        }
+                        setTimeout(() => NarrativeController.maybeGenerateResponseOptions(), 1000); // 1s delay to let UI settle
                     }
                 }
 
