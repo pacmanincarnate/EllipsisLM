@@ -4814,6 +4814,15 @@
         </div>
     </div>
 
+    <!-- Story World Map Tile Editor: edit one canonical tile -->
+    <!-- [UI:MODAL:STORY_MAP_TILE] -->
+    <div id="story-map-tile-modal" class="fixed inset-0 z-[70] items-center justify-center hidden p-2 sm:p-4">
+        <div class="modal-overlay absolute inset-0 bg-black/70 backdrop-blur-sm" data-action="story-map-tile-cancel"></div>
+        <div id="story-map-tile-modal-content"
+            class="bg-gray-800/95 backdrop-blur-md rounded-xl shadow-2xl w-full max-w-3xl h-[85vh] max-h-[85vh] relative flex flex-col overflow-hidden border border-gray-700/80">
+        </div>
+    </div>
+
     <!-- Location Details: View and edit lore specific to a world map tile -->
     <div id="location-details-modal" class="fixed inset-0 z-[60] items-center justify-center hidden">
         <div class="modal-overlay absolute inset-0 bg-black/60" data-action="close-modal"
@@ -44312,6 +44321,9 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 previewUrls: {},
                 pendingBlobs: {},
                 scenarioCounts: {},
+                tileDraft: null,
+                tileImageSnapshot: null,
+                tileIsStart: false,
                 isSaving: false
             },
 
@@ -44346,6 +44358,9 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                     ...(this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation())
                 };
                 this.RUNTIME.scenarioCounts = this._buildScenarioCounts(story);
+                this.RUNTIME.tileDraft = null;
+                this.RUNTIME.tileImageSnapshot = null;
+                this.RUNTIME.tileIsStart = false;
 
                 await this._preloadImages();
                 this.render();
@@ -44361,6 +44376,9 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 }
                 this.RUNTIME.previewUrls = {};
                 this.RUNTIME.pendingBlobs = {};
+                this.RUNTIME.tileDraft = null;
+                this.RUNTIME.tileImageSnapshot = null;
+                this.RUNTIME.tileIsStart = false;
             },
 
             /**
@@ -44533,69 +44551,103 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Builds the selected-tile editor panel.
+             * Builds the tile editor modal body for the selected tile.
              * @returns {string}
              */
-            _detailsHtml() {
-                const { x, y } = this.RUNTIME.selected;
-                const tile = this._ensureTile(x, y);
+            _tileEditorHtml() {
+                const tile = this.RUNTIME.tileDraft;
+                if (!tile) return '';
+                const { x, y } = tile.coords;
                 const src = this._imageSrc(tile);
-                const start = this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation();
-                const isStart = start.x === x && start.y === y;
+                const isStart = this.RUNTIME.tileIsStart;
                 const imagePreview = src
-                    ? `<div class="w-24 h-16 flex-shrink-0 rounded-lg bg-cover bg-center border border-gray-700" style="background-image: url('${UTILITY.safeStyleUrl(src)}');"></div>`
-                    : `<div class="w-24 h-16 flex-shrink-0 rounded-lg border border-dashed border-gray-700 bg-black/30 flex items-center justify-center text-[10px] text-gray-500">No image</div>`;
+                    ? `<div class="w-full h-40 rounded-lg bg-cover bg-center border border-gray-700" style="background-image: url('${UTILITY.safeStyleUrl(src)}');"></div>`
+                    : `<div class="w-full h-40 rounded-lg border border-dashed border-gray-700 bg-black/30 flex items-center justify-center text-sm text-gray-500">No image yet</div>`;
 
                 return `
-                    <div class="flex items-start justify-between gap-3 mb-4">
-                        <div>
-                            <h3 class="text-lg font-bold text-white">Tile (${x}, ${y})</h3>
-                            <p class="text-xs text-gray-500">Canonical content shared by every narrative.</p>
+                    <div class="flex flex-col h-full">
+                        <div class="flex items-start justify-between gap-3 px-4 py-3 border-b border-gray-700/70 flex-shrink-0">
+                            <div>
+                                <h2 class="text-lg font-bold text-white">Tile (${x}, ${y})</h2>
+                                <p class="text-xs text-gray-400">Canonical content shared by every narrative in this story.</p>
+                            </div>
+                            <button type="button" data-action="story-map-tile-cancel" class="bg-black/40 hover:bg-gray-700 text-gray-300 hover:text-white p-2 rounded-full transition-colors" title="Close">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                            </button>
                         </div>
-                        <button type="button" data-action="story-map-set-start" data-x="${x}" data-y="${y}"
-                            class="text-xs font-bold px-3 py-1.5 rounded border transition-colors ${isStart ? 'bg-teal-600 border-teal-500 text-white' : 'bg-gray-800 border-gray-600 text-gray-300 hover:border-teal-500/70 hover:text-white'}"
-                            ${isStart ? 'disabled' : ''}>${isStart ? 'Story Start' : 'Set Start'}</button>
-                    </div>
 
-                    <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-name">Name</label>
-                    <input id="story-map-name" type="text" value="${this._attr(tile.name)}"
-                        data-action="story-map-field" data-field="name" data-x="${x}" data-y="${y}"
-                        class="w-full bg-black/40 border border-gray-600 p-2 rounded-md mb-3 text-sm text-white focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
-                        placeholder="e.g., The Shattered Keep">
+                        <div class="flex-grow overflow-y-auto p-4 space-y-4 min-h-0">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div class="text-xs text-gray-400">
+                                    ${isStart ? 'This tile is the current story start.' : 'New narratives start here when this is set.'}
+                                </div>
+                                <button type="button" data-action="story-map-tile-start" ${isStart ? 'disabled' : ''}
+                                    class="text-xs font-bold px-3 py-1.5 rounded border transition-colors ${isStart ? 'bg-teal-600 border-teal-500 text-white cursor-default' : 'bg-gray-800 border-gray-600 text-gray-300 hover:border-teal-500/70 hover:text-white'}">
+                                    ${isStart ? 'Current Story Start' : 'Set as Story Start'}
+                                </button>
+                            </div>
 
-                    <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-description">Description</label>
-                    <textarea id="story-map-description" rows="2"
-                        data-action="story-map-field" data-field="description" data-x="${x}" data-y="${y}"
-                        class="w-full bg-black/40 border border-gray-600 p-2 rounded-md mb-3 text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
-                        placeholder="What a traveller sees and feels here.">${UTILITY.escapeHTML(tile.description || '')}</textarea>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-tile-name">Name</label>
+                                <input id="story-map-tile-name" type="text" value="${this._attr(tile.name)}"
+                                    data-action="story-map-tile-field" data-field="name"
+                                    class="w-full bg-black/40 border border-gray-600 p-2.5 rounded-md text-sm text-white focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
+                                    placeholder="e.g., The Shattered Keep">
+                            </div>
 
-                    <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-prompt">Environment Prompt</label>
-                    <textarea id="story-map-prompt" rows="2"
-                        data-action="story-map-field" data-field="prompt" data-x="${x}" data-y="${y}"
-                        class="w-full bg-black/40 border border-gray-600 p-2 rounded-md mb-2 text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
-                        placeholder="Sensory detail used for narration and image generation.">${UTILITY.escapeHTML(tile.prompt || '')}</textarea>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-tile-description">Description</label>
+                                <textarea id="story-map-tile-description" rows="3"
+                                    data-action="story-map-tile-field" data-field="description"
+                                    class="w-full bg-black/40 border border-gray-600 p-2.5 rounded-md text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
+                                    placeholder="What a traveller sees and feels here.">${UTILITY.escapeHTML(tile.description || '')}</textarea>
+                            </div>
 
-                    <button type="button" data-action="story-map-gen-prompt" data-x="${x}" data-y="${y}"
-                        class="w-full mb-4 text-xs font-bold py-2 rounded border border-teal-500/50 bg-teal-950/60 hover:bg-teal-900/70 text-teal-200 transition-colors flex items-center justify-center gap-2">
-                        ${UIManager.getAIGenIcon()} Generate Prompt with AI
-                    </button>
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-tile-prompt">Environment Prompt</label>
+                                <textarea id="story-map-tile-prompt" rows="5"
+                                    data-action="story-map-tile-field" data-field="prompt"
+                                    class="w-full bg-black/40 border border-gray-600 p-2.5 rounded-md text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
+                                    placeholder="Sensory detail used for narration and image generation.">${UTILITY.escapeHTML(tile.prompt || '')}</textarea>
+                                <button type="button" data-action="story-map-tile-gen-prompt"
+                                    class="w-full mt-2 text-xs font-bold py-2 rounded border border-teal-500/50 bg-teal-950/60 hover:bg-teal-900/70 text-teal-200 transition-colors flex items-center justify-center gap-2">
+                                    ${UIManager.getAIGenIcon()} Generate Prompt with AI
+                                </button>
+                            </div>
 
-                    <label class="block text-xs font-bold text-gray-400 mb-1">Image</label>
-                    <div class="flex items-start gap-3">
-                        ${imagePreview}
-                        <div class="flex-1 flex flex-col gap-2">
-                            <label class="cursor-pointer text-xs font-bold py-2 rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-center transition-colors">
-                                Upload Image
-                                <input type="file" accept="image/*" class="hidden" data-action="story-map-image" data-x="${x}" data-y="${y}">
-                            </label>
-                            ${tile.imageUrl ? `<button type="button" data-action="story-map-remove-image" data-x="${x}" data-y="${y}" class="text-xs font-bold py-2 rounded bg-red-900/50 hover:bg-red-800 border border-red-700/60 text-red-200 transition-colors">Remove Image</button>` : ''}
+                            <div>
+                                <label class="block text-xs font-bold text-gray-400 mb-1">Image</label>
+                                ${imagePreview}
+                                <div class="flex gap-2 mt-2">
+                                    <label class="flex-1 cursor-pointer text-xs font-bold py-2 rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-center transition-colors">
+                                        Upload Image
+                                        <input type="file" accept="image/*" class="hidden" data-action="story-map-tile-image">
+                                    </label>
+                                    ${tile.imageUrl ? `<button type="button" data-action="story-map-tile-remove-image" class="text-xs font-bold px-3 py-2 rounded bg-red-900/50 hover:bg-red-800 border border-red-700/60 text-red-200 transition-colors">Remove Image</button>` : ''}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-700/70 flex-shrink-0">
+                            <button type="button" data-action="story-map-tile-cancel" class="px-4 py-2 rounded-md bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-sm font-bold transition-colors">Cancel</button>
+                            <button type="button" data-action="story-map-tile-apply" class="px-4 py-2 rounded-md bg-teal-600 hover:bg-teal-500 border border-teal-500/40 text-white text-sm font-bold transition-colors">Apply Changes</button>
                         </div>
                     </div>
                 `;
             },
 
             /**
-             * Renders the whole editor into the modal container.
+             * Renders the tile editor modal.
+             */
+            renderTileEditor() {
+                const container = document.getElementById('story-map-tile-modal-content');
+                if (!container) return;
+                container.innerHTML = DOM.unsafe(this._tileEditorHtml());
+            },
+
+            /**
+             * Renders the story map editor: a full-width grid where each tile
+             * opens the dedicated tile editor modal.
              */
             render() {
                 const container = document.getElementById('story-map-modal-content');
@@ -44603,7 +44655,7 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
 
                 container.innerHTML = DOM.unsafe(`
                     <div class="flex flex-col h-full">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-b border-gray-700/70">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-b border-gray-700/70 flex-shrink-0">
                             <div>
                                 <h2 class="text-lg font-bold text-white">Story World Map</h2>
                                 <p class="text-xs text-gray-400">The canonical map for this story. Scenario overrides still win at runtime.</p>
@@ -44617,21 +44669,14 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                             </div>
                         </div>
 
-                        <div class="flex-grow overflow-y-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
-                            <div class="flex flex-col items-center">
-                                <div class="w-full max-w-md">
-                                    <div class="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-                                        ${this._gridHtml()}
-                                    </div>
-                                    <p class="text-[11px] text-gray-500 mt-2">Click a tile to edit it. Indigo badges mark tiles overridden by one or more scenarios.</p>
-                                </div>
+                        <div class="flex-grow overflow-y-auto p-3 sm:p-5 min-h-0">
+                            <div class="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                                ${this._gridHtml()}
                             </div>
-                            <div class="bg-black/20 rounded-lg p-4 border border-gray-700/60 overflow-y-auto">
-                                ${this._detailsHtml()}
-                            </div>
+                            <p class="text-xs text-gray-500 mt-3">Click any tile to edit its name, description, environment prompt and image. Indigo badges mark tiles overridden by one or more scenarios.</p>
                         </div>
 
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-gray-700/70">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-gray-700/70 flex-shrink-0">
                             <p class="text-xs text-gray-500">In-game edits are written back here automatically.</p>
                             <div class="flex gap-2 justify-end">
                                 <button type="button" data-action="story-map-cancel" class="px-4 py-2 rounded-md bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-sm font-bold transition-colors">Cancel</button>
@@ -44643,43 +44688,63 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Selects a tile for editing.
+             * Opens the dedicated tile editor for a grid tile.
              * @param {DOMStringMap} ds
              */
             selectTile(ds) {
                 const x = Number(ds.x);
                 const y = Number(ds.y);
                 if (!Number.isInteger(x) || !Number.isInteger(y)) return;
-                this.RUNTIME.selected = { x, y };
-                this.render();
+                this.openTileEditor(x, y);
             },
 
             /**
-             * Writes an edited content field into the draft.
+             * Snapshots a tile into a draft and opens the tile editor modal.
+             * @param {number} x
+             * @param {number} y
+             */
+            openTileEditor(x, y) {
+                const tile = this._ensureTile(x, y);
+                const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
+                this.RUNTIME.selected = { x, y };
+                this.RUNTIME.tileDraft = {
+                    coords: { x, y },
+                    name: tile.name || '',
+                    description: tile.description || '',
+                    prompt: tile.prompt || '',
+                    imageUrl: tile.imageUrl || ''
+                };
+                const start = this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation();
+                this.RUNTIME.tileIsStart = start.x === x && start.y === y;
+                this.RUNTIME.tileImageSnapshot = {
+                    key,
+                    blob: key ? (this.RUNTIME.pendingBlobs[key] || null) : null,
+                    url: key ? (this.RUNTIME.previewUrls[key] || null) : null
+                };
+                this.renderTileEditor();
+                AppController.openModal('story-map-tile-modal');
+            },
+
+            /**
+             * Writes an edited content field into the tile draft.
              * @param {DOMStringMap} ds
              * @param {*} val
              * @param {Event} e
              */
-            updateField(ds, val, e) {
+            updateTileField(ds, val, e) {
+                if (!this.RUNTIME.tileDraft) return;
                 const field = ds.field;
                 if (!UTILITY.LOCATION_CONTENT_FIELDS.includes(field)) return;
-                const x = Number(ds.x);
-                const y = Number(ds.y);
-                if (!Number.isInteger(x) || !Number.isInteger(y)) return;
-                const tile = this._ensureTile(x, y);
-                tile[field] = e && e.target ? e.target.value : (val || '');
+                this.RUNTIME.tileDraft[field] = e && e.target ? e.target.value : (val || '');
             },
 
             /**
-             * Sets the story start from a tile button.
-             * @param {DOMStringMap} ds
+             * Marks the tile draft as the story start. Applied on save.
              */
-            setStart(ds) {
-                const x = Number(ds.x);
-                const y = Number(ds.y);
-                if (!Number.isInteger(x) || !Number.isInteger(y)) return;
-                this.RUNTIME.draft.startLocation = { x, y };
-                this.render();
+            setTileStart() {
+                if (!this.RUNTIME.tileDraft) return;
+                this.RUNTIME.tileIsStart = true;
+                this.renderTileEditor();
             },
 
             /**
@@ -44695,59 +44760,59 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Stages an uploaded image for commit on save.
+             * Stages an uploaded image for the tile draft. Committed on Save.
              * @param {DOMStringMap} ds
              * @param {*} val
              * @param {Event} e
              */
-            handleImage(ds, val, e) {
+            handleTileImage(ds, val, e) {
                 const file = e && e.target && e.target.files ? e.target.files[0] : null;
-                if (!file) return;
-                const x = Number(ds.x);
-                const y = Number(ds.y);
-                if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+                if (!file || !this.RUNTIME.tileDraft) return;
+                const { x, y } = this.RUNTIME.tileDraft.coords;
 
                 const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
                 if (!key) return;
 
-                if (this.RUNTIME.previewUrls[key]) {
-                    try { URL.revokeObjectURL(this.RUNTIME.previewUrls[key]); } catch (err) { }
+                const snapshot = this.RUNTIME.tileImageSnapshot;
+                const current = this.RUNTIME.previewUrls[key];
+                // Keep the snapshot URL alive so Cancel can restore it.
+                if (current && (!snapshot || current !== snapshot.url)) {
+                    try { URL.revokeObjectURL(current); } catch (err) { }
                 }
                 this.RUNTIME.pendingBlobs[key] = file;
                 this.RUNTIME.previewUrls[key] = URL.createObjectURL(file);
-                this._ensureTile(x, y).imageUrl = `local_idb_${key}`;
-                this.render();
+                this.RUNTIME.tileDraft.imageUrl = `local_idb_${key}`;
+                this.renderTileEditor();
             },
 
             /**
-             * Clears a tile image in the draft. The blob is pruned on save.
-             * @param {DOMStringMap} ds
+             * Clears the tile draft image. The blob is pruned on save.
              */
-            removeImage(ds) {
-                const x = Number(ds.x);
-                const y = Number(ds.y);
-                if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+            removeTileImage() {
+                if (!this.RUNTIME.tileDraft) return;
+                const { x, y } = this.RUNTIME.tileDraft.coords;
                 const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
+                const snapshot = this.RUNTIME.tileImageSnapshot;
                 if (key && this.RUNTIME.previewUrls[key]) {
-                    try { URL.revokeObjectURL(this.RUNTIME.previewUrls[key]); } catch (err) { }
+                    const current = this.RUNTIME.previewUrls[key];
+                    if (!snapshot || current !== snapshot.url) {
+                        try { URL.revokeObjectURL(current); } catch (err) { }
+                    }
                     delete this.RUNTIME.previewUrls[key];
                     delete this.RUNTIME.pendingBlobs[key];
                 }
-                const tile = this._ensureTile(x, y);
-                tile.imageUrl = '';
-                this.render();
+                this.RUNTIME.tileDraft.imageUrl = '';
+                this.renderTileEditor();
             },
 
             /**
-             * Generates a sensory environment prompt for the selected tile.
+             * Generates a sensory environment prompt for the tile draft.
              * @param {DOMStringMap} ds
              * @param {*} val
              * @param {Event} e
              */
-            async generatePrompt(ds, val, e) {
-                const x = Number(ds.x);
-                const y = Number(ds.y);
-                if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+            async generateTilePrompt(ds, val, e) {
+                if (!this.RUNTIME.tileDraft) return;
 
                 const button = e && e.target ? e.target.closest('button') : null;
                 if (button) {
@@ -44757,7 +44822,7 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
 
                 try {
                     const story = await DBService.getStory(this.RUNTIME.storyId);
-                    const tile = this._ensureTile(x, y);
+                    const tile = this.RUNTIME.tileDraft;
                     const context = {
                         static_entries: (story && story.static_entries) || [],
                         worldMap: this.RUNTIME.draft
@@ -44772,7 +44837,7 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                             tile.description = sentences.slice(0, 3).join(' ').trim();
                         }
                     }
-                    this.render();
+                    this.renderTileEditor();
                 } catch (err) {
                     UIManager.showNotification('Could not generate the location prompt: ' + err.message, 'error');
                     if (button) {
@@ -44780,6 +44845,55 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                         button.innerHTML = 'Generate Prompt with AI';
                     }
                 }
+            },
+
+            /**
+             * Copies the tile draft into the story map draft and closes the modal.
+             */
+            applyTileEdit() {
+                const tileDraft = this.RUNTIME.tileDraft;
+                if (!tileDraft) return;
+                const { x, y } = tileDraft.coords;
+                const target = this._ensureTile(x, y);
+                for (const field of UTILITY.LOCATION_CONTENT_FIELDS) {
+                    if (tileDraft[field] !== undefined) target[field] = tileDraft[field];
+                }
+                if (this.RUNTIME.tileIsStart) {
+                    this.RUNTIME.draft.startLocation = { x, y };
+                }
+
+                const snapshot = this.RUNTIME.tileImageSnapshot;
+                if (snapshot && snapshot.key && snapshot.url && snapshot.url !== this.RUNTIME.previewUrls[snapshot.key]) {
+                    try { URL.revokeObjectURL(snapshot.url); } catch (err) { }
+                }
+
+                this.RUNTIME.tileDraft = null;
+                this.RUNTIME.tileImageSnapshot = null;
+                this.RUNTIME.tileIsStart = false;
+                AppController.closeModal('story-map-tile-modal');
+                this.render();
+            },
+
+            /**
+             * Discards the tile draft and restores any staged image snapshot.
+             */
+            cancelTileEdit() {
+                const snapshot = this.RUNTIME.tileImageSnapshot;
+                if (snapshot && snapshot.key) {
+                    const current = this.RUNTIME.previewUrls[snapshot.key];
+                    if (current && current !== snapshot.url) {
+                        try { URL.revokeObjectURL(current); } catch (err) { }
+                    }
+                    if (snapshot.blob) this.RUNTIME.pendingBlobs[snapshot.key] = snapshot.blob;
+                    else delete this.RUNTIME.pendingBlobs[snapshot.key];
+                    if (snapshot.url) this.RUNTIME.previewUrls[snapshot.key] = snapshot.url;
+                    else delete this.RUNTIME.previewUrls[snapshot.key];
+                }
+                this.RUNTIME.tileDraft = null;
+                this.RUNTIME.tileImageSnapshot = null;
+                this.RUNTIME.tileIsStart = false;
+                AppController.closeModal('story-map-tile-modal');
+                this.render();
             },
 
             /**
@@ -44833,10 +44947,11 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Discards the draft and closes the editor.
+             * Discards the draft and closes both editor modals.
              */
             cancel() {
                 this._discardPending();
+                AppController.closeModal('story-map-tile-modal');
                 AppController.closeModal('story-map-modal');
             }
         };
@@ -54636,12 +54751,14 @@ Relationship | Alistair & Elara | Alistair has started to trust Elara after she 
                 ActionHandler.register('open-story', (ds) => UIManager.openStoryDetails(ds.id));
                 ActionHandler.register('open-story-map', (ds) => StoryMapController.open(ds.id));
                 ActionHandler.register('story-map-select', (ds) => StoryMapController.selectTile(ds));
-                ActionHandler.register('story-map-field', (ds, val, e) => StoryMapController.updateField(ds, val, e));
                 ActionHandler.register('story-map-start', (ds, val) => StoryMapController.setStartFromSelect(ds, val));
-                ActionHandler.register('story-map-set-start', (ds) => StoryMapController.setStart(ds));
-                ActionHandler.register('story-map-image', (ds, val, e) => StoryMapController.handleImage(ds, val, e));
-                ActionHandler.register('story-map-remove-image', (ds) => StoryMapController.removeImage(ds));
-                ActionHandler.register('story-map-gen-prompt', (ds, val, e) => StoryMapController.generatePrompt(ds, val, e));
+                ActionHandler.register('story-map-tile-field', (ds, val, e) => StoryMapController.updateTileField(ds, val, e));
+                ActionHandler.register('story-map-tile-start', () => StoryMapController.setTileStart());
+                ActionHandler.register('story-map-tile-image', (ds, val, e) => StoryMapController.handleTileImage(ds, val, e));
+                ActionHandler.register('story-map-tile-remove-image', () => StoryMapController.removeTileImage());
+                ActionHandler.register('story-map-tile-gen-prompt', (ds, val, e) => StoryMapController.generateTilePrompt(ds, val, e));
+                ActionHandler.register('story-map-tile-apply', () => StoryMapController.applyTileEdit());
+                ActionHandler.register('story-map-tile-cancel', () => StoryMapController.cancelTileEdit());
                 ActionHandler.register('story-map-save', () => StoryMapController.save());
                 ActionHandler.register('story-map-cancel', () => StoryMapController.cancel());
                 ActionHandler.register('duplicate-story', (ds) => LibraryController.duplicateStory(ds.id));

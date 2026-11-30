@@ -96,12 +96,18 @@ function extractMethodSources(bindingName, methodNames) {
 const storyMap = extractMethodSources('StoryMapController', [
     'open',
     'render',
+    'renderTileEditor',
+    'openTileEditor',
+    'selectTile',
+    'updateTileField',
+    'setTileStart',
+    'setStartFromSelect',
+    'handleTileImage',
+    'removeTileImage',
+    'applyTileEdit',
+    'cancelTileEdit',
     'save',
-    'cancel',
-    'handleImage',
-    'updateField',
-    'setStart',
-    'setStartFromSelect'
+    'cancel'
 ]);
 const ui = extractMethodSources('UIManager', ['openStoryDetails']);
 const library = extractMethodSources('LibraryController', [
@@ -118,6 +124,12 @@ test('the story map modal is declared with its own section tag', () => {
     assert.match(html, /id="story-map-modal-content"/);
 });
 
+test('the tile editor is a separate modal with its own section tag', () => {
+    assert.match(html, /\[UI:MODAL:STORY_MAP_TILE\]/);
+    assert.match(html, /id="story-map-tile-modal"/);
+    assert.match(html, /id="story-map-tile-modal-content"/);
+});
+
 test('the controller is declared with its own section tag', () => {
     assert.match(html, /\[SEC:JS:CTRL:SMAP\]/);
     assert.match(html, /const StoryMapController = \{/);
@@ -128,20 +140,23 @@ test('story details exposes a World Map button wired to the controller', () => {
     assert.match(ui.openStoryDetails, /World Map/);
 });
 
-test('the story map modal z-index ships in the compiled stylesheet', () => {
-    const modalTag = html.match(/<div id="story-map-modal"[^>]*>/);
-    assert.ok(modalTag, 'the story map modal must exist');
-    const classAttr = modalTag[0].match(/class="([^"]*)"/);
-    assert.ok(classAttr, 'the modal must declare classes');
-    const zClass = classAttr[1].split(/\s+/).find(c => c.startsWith('z-'));
-    assert.ok(zClass, 'the modal must declare a z-index utility');
-
-    const escaped = '.' + zClass.replace(/([!"'()\[\]{}#%&*+,./;<=>?@\\^`|~:])/g, '\\$1');
+test('both editor modals use z-index utilities that ship in the compiled stylesheet', () => {
     const css = fs.readFileSync(path.resolve(__dirname, '..', 'electron', 'tailwind.css'), 'utf8');
-    assert.ok(
-        css.includes(escaped),
-        `electron/tailwind.css is missing ${escaped}; run npm run build:css so the modal paints above the library`
-    );
+
+    for (const id of ['story-map-modal', 'story-map-tile-modal']) {
+        const modalTag = html.match(new RegExp(`<div id="${id}"[^>]*>`));
+        assert.ok(modalTag, `${id} must exist`);
+        const classAttr = modalTag[0].match(/class="([^"]*)"/);
+        assert.ok(classAttr, `${id} must declare classes`);
+        const zClass = classAttr[1].split(/\s+/).find(c => c.startsWith('z-'));
+        assert.ok(zClass, `${id} must declare a z-index utility`);
+
+        const escaped = '.' + zClass.replace(/([!"'()\[\]{}#%&*+,./;<=>?@\\^`|~:])/g, '\\$1');
+        assert.ok(
+            css.includes(escaped),
+            `electron/tailwind.css is missing ${escaped}; run npm run build:css so ${id} paints above the library`
+        );
+    }
 
     const pkg = require('../package.json');
     assert.match(pkg.scripts['build:css'] || '', /tailwindcss/);
@@ -149,20 +164,34 @@ test('the story map modal z-index ships in the compiled stylesheet', () => {
 
 test('the open action is registered with ActionHandler', () => {
     assert.match(html, /ActionHandler\.register\(\s*['"]open-story-map['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-select['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-apply['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-cancel['"]/);
     assert.match(html, /ActionHandler\.register\(\s*['"]story-map-save['"]/);
     assert.match(html, /ActionHandler\.register\(\s*['"]story-map-cancel['"]/);
 });
 
 // ── Content model ──
 
-test('the editor renders and edits only story-owned content fields', () => {
-    assert.match(storyMap.updateField, /LOCATION_CONTENT_FIELDS/);
+test('the main editor is a full-width grid and tile clicks open the tile modal', () => {
     assert.match(storyMap.render, /_gridHtml/);
-    assert.match(storyMap.render, /_detailsHtml/);
+    assert.doesNotMatch(storyMap.render, /_detailsHtml/, 'the grid must not share space with an inline form');
+    assert.match(storyMap.selectTile, /openTileEditor/);
+    assert.match(storyMap.openTileEditor, /story-map-tile-modal/);
+    assert.match(storyMap.openTileEditor, /tileDraft/);
 });
 
-test('selecting a tile and changing the start update the draft', () => {
-    assert.match(storyMap.setStart, /draft\.startLocation\s*=\s*\{\s*x,\s*y\s*\}/);
+test('tile edits stay in a draft until applied', () => {
+    assert.match(storyMap.updateTileField, /LOCATION_CONTENT_FIELDS/);
+    assert.match(storyMap.updateTileField, /tileDraft/);
+    assert.match(storyMap.applyTileEdit, /_ensureTile/);
+    assert.match(storyMap.applyTileEdit, /LOCATION_CONTENT_FIELDS/);
+    assert.doesNotMatch(storyMap.updateTileField, /_ensureTile/, 'typing must not mutate the story grid');
+});
+
+test('the tile editor can set the story start on apply', () => {
+    assert.match(storyMap.setTileStart, /tileIsStart\s*=\s*true/);
+    assert.match(storyMap.applyTileEdit, /draft\.startLocation\s*=\s*\{\s*x,\s*y\s*\}/);
     assert.match(storyMap.setStartFromSelect, /draft\.startLocation/);
 });
 
@@ -184,13 +213,19 @@ test('saving updates the library stub and prunes unreferenced images', () => {
 });
 
 test('uploaded images are staged until save', () => {
-    assert.match(storyMap.handleImage, /pendingBlobs/);
-    assert.match(storyMap.handleImage, /previewUrls/);
-    assert.doesNotMatch(storyMap.handleImage, /DBService\.saveImage/, 'uploads must not hit the database before save');
+    assert.match(storyMap.handleTileImage, /pendingBlobs/);
+    assert.match(storyMap.handleTileImage, /previewUrls/);
+    assert.doesNotMatch(storyMap.handleTileImage, /DBService\.saveImage/, 'uploads must not hit the database before save');
     assert.match(storyMap.save, /DBService\.saveImage/);
 });
 
-test('cancelling discards staged images without touching the story', () => {
+test('cancelling a tile edit restores its image snapshot', () => {
+    assert.match(storyMap.cancelTileEdit, /tileImageSnapshot/);
+    assert.match(storyMap.cancelTileEdit, /pendingBlobs\[snapshot\.key\]/);
+    assert.doesNotMatch(storyMap.cancelTileEdit, /DBService\.saveStory/);
+});
+
+test('cancelling the whole editor discards staged images without touching the story', () => {
     assert.match(storyMap.cancel, /_discardPending/);
     assert.doesNotMatch(storyMap.cancel, /DBService\.saveStory/);
 });
