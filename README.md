@@ -103,6 +103,8 @@ EllipsisLM supports unlimited characters in any given story.
 
 ![8x8 Navigation Grid](assets/screenshots/world_map.png)
 
+- **Story Map Editor**: Open a story's **World Map** button to author the canonical 8x8 map for every narrative in that story. Edit tile names, descriptions, environment prompts and images, choose the story's starting tile, and see which tiles scenarios override. In-game edits are written back to the story automatically, while each scenario can still inherit or override the starting location.
+
 - **Character State Tracking**: Agents periodically deduce the current feelings, internal states, and "stats" of characters to drive long-term consistency.
 
 ![Character Stats and State Tracking](assets/screenshots/stats_panel.png)
