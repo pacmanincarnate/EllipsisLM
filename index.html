@@ -44642,9 +44642,18 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 const actionsHtml = DOM.html`
                     <div class="pt-4 border-t border-gray-700">
                         <label class="block text-sm font-bold text-gray-400 mb-2">Story Start</label>
-                        <button data-action="story-map-tile-start" ${isStart ? 'disabled' : ''} class="w-full font-bold py-2 px-4 rounded-lg transition-colors ${isStart ? 'bg-teal-600 text-white cursor-default' : 'bg-indigo-600/80 hover:bg-indigo-600 text-white'}">
-                            ${isStart ? 'Current Story Start' : 'Set As Story Start'}
-                        </button>
+                        ${isStart
+                            ? DOM.html`<button type="button" disabled aria-disabled="true"
+                                class="w-full font-bold py-2 px-4 rounded-lg border border-gray-700 bg-gray-800/60 text-gray-500 cursor-not-allowed opacity-70">
+                                <span class="inline-flex items-center justify-center gap-2">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                                    Current Story Start
+                                </span>
+                            </button>`
+                            : DOM.html`<button type="button" data-action="story-map-tile-start"
+                                class="w-full font-bold py-2 px-4 rounded-lg border border-indigo-500/40 bg-indigo-600/80 hover:bg-indigo-600 text-white transition-colors">
+                                Set As Story Start
+                            </button>`}
                     </div>`.toString();
 
                 const overrides = this._scenarioOverridesFor(x, y);

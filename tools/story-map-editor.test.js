@@ -203,6 +203,12 @@ test('changing the story start updates the draft and schedules a save', () => {
     assert.match(storyMap.setStartFromSelect, /schedulePersist/);
 });
 
+test('the current story start is visibly disabled', () => {
+    assert.match(storyMap._tileEditorHtml, /disabled aria-disabled="true"/);
+    assert.match(storyMap._tileEditorHtml, /cursor-not-allowed/);
+    assert.match(storyMap._tileEditorHtml, /Current Story Start/);
+});
+
 test('saving writes the canonical story map and never a narrative grid', () => {
     assert.match(storyMap._persistDraft, /DBService\.getStory/);
     assert.match(storyMap._persistDraft, /story\.worldMap\s*=/);
