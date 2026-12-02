@@ -51,7 +51,7 @@ EllipsisLM features an immense array of dynamic roleplay elements:
 - **World Map System**:
   - An 8x8 spatial grid holding short/long descriptions and location-specific memories.
   - The story owns canonical tile content (`story.worldMap.grid`). Scenarios and narratives contribute sparse layers: scenarios override content, narratives own live position and narrative-local annotations. The in-game grid is a materialised read cache, never the source of truth.
-  - Story-level map editor (World Map button in story details) plus a scenario Starting Location control that inherits the story start or overrides it per scenario.
+  - Story-level map editor (World Map button in story details) reuses the narrative-level clickable grid and location editor, autosaves edits to the story, and adds a scenario Starting Location control that inherits the story start or overrides it per scenario.
   - Auto-generated maps through prompted generation.
   - Background tracking of player movement via context scanning or UI-driven quick travel and path plotting.
 - **Lore & Knowledge Systems**:

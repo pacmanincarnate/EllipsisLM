@@ -4808,7 +4808,7 @@
     <!-- Story World Map Editor: author the story-wide map template -->
     <!-- [UI:MODAL:STORY_MAP] -->
     <div id="story-map-modal" class="fixed inset-0 z-[60] items-center justify-center hidden p-2 sm:p-4">
-        <div class="modal-overlay absolute inset-0 bg-black/60 backdrop-blur-sm" data-action="story-map-cancel"></div>
+        <div class="modal-overlay absolute inset-0 bg-black/60 backdrop-blur-sm" data-action="story-map-close"></div>
         <div id="story-map-modal-content"
             class="bg-gray-800/90 backdrop-blur-md rounded-xl shadow-2xl w-full max-w-6xl h-[90vh] max-h-[90vh] relative flex flex-col overflow-hidden border border-gray-700/80">
         </div>
@@ -4816,10 +4816,33 @@
 
     <!-- Story World Map Tile Editor: edit one canonical tile -->
     <!-- [UI:MODAL:STORY_MAP_TILE] -->
-    <div id="story-map-tile-modal" class="fixed inset-0 z-[70] items-center justify-center hidden p-2 sm:p-4">
-        <div class="modal-overlay absolute inset-0 bg-black/70 backdrop-blur-sm" data-action="story-map-tile-cancel"></div>
-        <div id="story-map-tile-modal-content"
-            class="bg-gray-800/95 backdrop-blur-md rounded-xl shadow-2xl w-full max-w-3xl h-[85vh] max-h-[85vh] relative flex flex-col overflow-hidden border border-gray-700/80">
+    <div id="story-map-tile-modal" class="fixed inset-0 z-[70] items-center justify-center hidden">
+        <div class="modal-overlay absolute inset-0 bg-black/70" data-action="story-map-tile-close"></div>
+        <div
+            class="bg-gray-800/90 backdrop-blur-md rounded-lg shadow-2xl w-11/12 max-w-4xl h-[85vh] relative flex flex-col border border-gray-600">
+            <div
+                class="p-4 border-b border-gray-700 flex justify-between items-center flex-shrink-0 bg-black/20 rounded-t-lg">
+                <h3 class="text-xl font-bold text-white flex items-center gap-2">
+                    <svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z">
+                        </path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                    </svg>
+                    Location Details
+                </h3>
+                <button data-action="story-map-tile-close"
+                    class="bg-black/40 hover:bg-gray-700 text-gray-300 hover:text-white p-2 rounded-full backdrop-blur-sm transition-colors shadow-lg"
+                    title="Close">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12">
+                        </path>
+                    </svg>
+                </button>
+            </div>
+
+            <div id="story-map-tile-modal-content" class="p-6 overflow-y-auto flex-grow min-h-0"></div>
         </div>
     </div>
 
@@ -9856,6 +9879,15 @@
 
                     actionName = target.dataset.actionChange;
                     handler = this.actions[actionName];
+                    if (handler) handler(target.dataset, target.value, e);
+                });
+
+                // Handle live typing with data-action-input. Kept as one delegated
+                // listener so text fields never attach per-element handlers.
+                document.body.addEventListener('input', (e) => {
+                    const target = e.target.closest('[data-action-input]');
+                    if (!target) return;
+                    const handler = this.actions[target.dataset.actionInput];
                     if (handler) handler(target.dataset, target.value, e);
                 });
 
@@ -32257,20 +32289,117 @@ Output Schema:
             /**
              * Renders the details modal for a selected map location.
              */
+            /**
+             * Builds the shared two-column location editor used by both the
+             * narrative-level and story-level map editors. The caller supplies
+             * the data source, action names and the scope-specific side panel.
+             * @param {Object} ctx
+             * @param {Object} ctx.tile
+             * @param {string|null} ctx.visualSrc
+             * @param {string} ctx.imageHint
+             * @param {string} ctx.fieldAction
+             * @param {string} ctx.imageAction
+             * @param {string} ctx.genImageAction
+             * @param {string} ctx.genPromptAction
+             * @param {boolean} ctx.showGenImage
+             * @param {string} ctx.actionsHtml
+             * @param {string} ctx.sidePanelHtml
+             * @returns {string}
+             */
+            buildLocationDetailsHtml(ctx) {
+                const {
+                    tile,
+                    visualSrc = null,
+                    imageHint = 'None',
+                    fieldAction,
+                    imageAction,
+                    genImageAction,
+                    genPromptAction,
+                    showGenImage = false,
+                    actionsHtml = '',
+                    sidePanelHtml = ''
+                } = ctx || {};
+                if (!tile || !tile.coords) return '';
+                const x = tile.coords.x;
+                const y = tile.coords.y;
+
+                const imageDisplayHTML = visualSrc
+                    ? DOM.html`
+                        <div class="relative w-full aspect-video rounded-lg overflow-hidden border border-gray-600 mb-3 group bg-black/50">
+                             <img src="${visualSrc}" class="w-full h-full object-cover">
+                             <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
+                                <span class="text-white font-bold text-sm drop-shadow-md">Change Image</span>
+                             </div>
+                        </div>`.toString()
+                    : DOM.html`
+                        <div class="w-full aspect-video rounded-lg bg-black/40 border-2 border-dashed border-gray-700 mb-3 flex flex-col items-center justify-center text-gray-500 gap-2">
+                            <svg class="w-8 h-8 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+                            <span class="text-xs">No Image Set</span>
+                        </div>`.toString();
+
+                return DOM.html`
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                <div class="space-y-6">
+                    <div>
+                        <label class="block text-sm font-bold text-gray-400 mb-1">Location Name</label>
+                        <input type="text" value="${tile.name || ''}" data-action-input="${fieldAction}" data-field="name" class="w-full bg-black/30 border-gray-600 p-2 rounded text-lg focus:border-indigo-500">
+                    </div>
+
+                    <div>
+                        <label class="block text-sm font-bold text-gray-400 mb-1">Brief Description</label>
+                        <textarea data-action-input="${fieldAction}" data-field="description" class="w-full bg-black/30 border-gray-600 p-2 rounded h-24 resize-none text-sm">${tile.description || ''}</textarea>
+                    </div>
+
+                    <div>
+                        <label class="block text-sm font-bold text-gray-400 mb-1">Visuals</label>
+                        ${DOM.unsafe(imageDisplayHTML)}
+                        <div class="flex items-center justify-between bg-black/20 p-2 rounded border border-gray-700">
+                            <span class="text-xs text-gray-500">Source: ${imageHint}</span>
+                            <div class="flex gap-2">
+                                ${showGenImage ? DOM.html`<button data-action="${genImageAction}" data-x="${x}" data-y="${y}" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold py-1 px-3 rounded transition-colors shadow-sm flex items-center gap-1">
+                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
+                                    Generate
+                                </button>` : ''}
+                                <label class="cursor-pointer bg-gray-700 hover:bg-gray-600 text-white text-xs font-bold py-1 px-3 rounded transition-colors shadow-sm">
+                                    Upload New
+                                    <input type="file" accept="image/*" data-action="${imageAction}" data-x="${x}" data-y="${y}" class="hidden">
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    ${DOM.unsafe(actionsHtml)}
+                </div>
+
+                <div class="space-y-6 flex flex-col h-full">
+                    <div class="flex-grow flex flex-col min-h-[200px]">
+                        <label class="block text-sm font-bold text-gray-400 mb-1">Full Generative Prompt</label>
+                        <div class="relative flex-grow">
+                            <textarea data-action-input="${fieldAction}" data-field="prompt" class="w-full h-full bg-black/30 border-gray-600 p-3 rounded resize-none text-sm leading-relaxed">${tile.prompt || ''}</textarea>
+                            <button data-action="${genPromptAction}" data-x="${x}" data-y="${y}" class="absolute top-2 right-2 text-gray-500 hover:text-indigo-400 transition-colors" title="Generate with AI">${this.getAIGenIcon()}</button>
+                        </div>
+                    </div>
+
+                    ${DOM.unsafe(sidePanelHtml)}
+                </div>
+            </div>
+        `.toString();
+            },
+
+            /**
+             * Renders the narrative-level location details modal using the
+             * shared builder.
+             */
             renderLocationDetailsModal() {
                 if (typeof WorldController === 'undefined') return;
                 const { selectedMapTile } = WorldController.RUNTIME;
                 const container = document.getElementById('location-details-content');
-
                 if (!selectedMapTile || !container) return;
 
-                // 1. Resolve Image Source (Lazy Load & Cache)
                 const x = selectedMapTile.coords.x;
                 const y = selectedMapTile.coords.y;
                 const imgKey = UTILITY.getLocationImageKey(selectedMapTile);
                 let visualSrc = null;
-
-                // Ensure cache object exists
                 UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
 
                 if (selectedMapTile.imageUrl) {
@@ -32294,75 +32423,20 @@ Output Schema:
                     }
                 }
 
-                // 2. Generate Image HTML
-                const imageDisplayHTML = visualSrc
-                    ? DOM.html`
-                        <div class="relative w-full aspect-video rounded-lg overflow-hidden border border-gray-600 mb-3 group bg-black/50">
-                             <img src="${visualSrc}" class="w-full h-full object-cover">
-                             <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
-                                <span class="text-white font-bold text-sm drop-shadow-md">Change Image</span>
-                             </div>
-                        </div>`.toString()
-                    : DOM.html`
-                        <div class="w-full aspect-video rounded-lg bg-black/40 border-2 border-dashed border-gray-700 mb-3 flex flex-col items-center justify-center text-gray-500 gap-2">
-                            <svg class="w-8 h-8 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
-                            <span class="text-xs">No Image Set</span>
-                        </div>`.toString();
+                const imageHint = selectedMapTile.imageUrl
+                    ? (selectedMapTile.imageUrl.startsWith('local_idb_') ? 'Local Storage' : 'Legacy URL')
+                    : 'None';
 
-                const imageHint = selectedMapTile.imageUrl ? (selectedMapTile.imageUrl.startsWith('local_idb_') ? 'Local Storage' : 'Legacy URL') : 'None';
-
-                const content = DOM.html`
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                <div class="space-y-6">
-                    <div>
-                        <label class="block text-sm font-bold text-gray-400 mb-1">Location Name</label>
-                        <input type="text" value="${selectedMapTile.name}" oninput="WorldController.updateLocationDetail('name', this.value)" class="w-full bg-black/30 border-gray-600 p-2 rounded text-lg focus:border-indigo-500">
-                    </div>
-
-                    <div>
-                        <label class="block text-sm font-bold text-gray-400 mb-1">Brief Description</label>
-                        <textarea oninput="WorldController.updateLocationDetail('description', this.value)" class="w-full bg-black/30 border-gray-600 p-2 rounded h-24 resize-none text-sm">${selectedMapTile.description}</textarea>
-                    </div>
-
-                    <div>
-                        <label class="block text-sm font-bold text-gray-400 mb-1">Visuals</label>
-                        ${DOM.unsafe(imageDisplayHTML)}
-                        <div class="flex items-center justify-between bg-black/20 p-2 rounded border border-gray-700">
-                            <span class="text-xs text-gray-500">Source: ${imageHint}</span>
-                            <div class="flex gap-2">
-                                ${UIManager.isImageGenEnabled() ? DOM.html`<button data-action="gen-location-image" data-x="${selectedMapTile.coords.x}" data-y="${selectedMapTile.coords.y}" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold py-1 px-3 rounded transition-colors shadow-sm flex items-center gap-1">
-                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
-                                    Generate
-                                </button>` : ''}
-                                <label class="cursor-pointer bg-gray-700 hover:bg-gray-600 text-white text-xs font-bold py-1 px-3 rounded transition-colors shadow-sm">
-                                    Upload New
-                                    <input type="file" accept="image/*" 
-                                           onchange="WorldController.handleWorldMapLocationImageUpload(event, ${selectedMapTile.coords.x}, ${selectedMapTile.coords.y})"
-                                           class="hidden">
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
+                const actionsHtml = DOM.html`
                     <div class="pt-4 border-t border-gray-700">
                         <label class="block text-sm font-bold text-gray-400 mb-2">Navigation Actions</label>
                         <div class="grid grid-cols-2 gap-3">
                            <button data-action="set-destination" class="bg-sky-600/80 hover:bg-sky-600 text-white font-bold py-2 px-4 rounded-lg transition-colors">Set Destination</button>
-                           <button data-action="jump-to-location" data-x="${selectedMapTile.coords.x}" data-y="${selectedMapTile.coords.y}" class="bg-indigo-600/80 hover:bg-indigo-600 text-white font-bold py-2 px-4 rounded-lg transition-colors">Jump To Here</button>
+                           <button data-action="jump-to-location" data-x="${x}" data-y="${y}" class="bg-indigo-600/80 hover:bg-indigo-600 text-white font-bold py-2 px-4 rounded-lg transition-colors">Jump To Here</button>
                         </div>
-                    </div>
-                </div>
+                    </div>`.toString();
 
-                <div class="space-y-6 flex flex-col h-full">
-                    
-                    <div class="flex-grow flex flex-col min-h-[200px]">
-                        <label class="block text-sm font-bold text-gray-400 mb-1">Full Generative Prompt</label>
-                        <div class="relative flex-grow">
-                            <textarea oninput="WorldController.updateLocationDetail('prompt', this.value)" class="w-full h-full bg-black/30 border-gray-600 p-3 rounded resize-none text-sm leading-relaxed">${selectedMapTile.prompt}</textarea>
-                            <button data-action="gen-loc-prompt" class="absolute top-2 right-2 text-gray-500 hover:text-indigo-400 transition-colors" title="Generate with AI">${this.getAIGenIcon()}</button>
-                        </div>
-                    </div>
-
+                const sidePanelHtml = DOM.html`
                     <div class="h-1/2 flex flex-col min-h-[250px]">
                         <div class="flex justify-between items-center mb-2">
                             <h4 class="font-bold text-sm text-gray-300 flex items-center gap-2">
@@ -32375,20 +32449,27 @@ Output Schema:
                             <div id="local-static-entries-list" class="w-1/3 bg-black/40 border-r border-gray-700 overflow-y-auto p-1 space-y-1"></div>
                             <div id="local-static-entry-details" class="w-2/3 bg-black/20 p-2 flex flex-col"></div>
                         </div>
-                    </div>
-                </div>
-            </div>
-        `;
+                    </div>`.toString();
 
-                container.innerHTML = content.toString();
+                container.innerHTML = this.buildLocationDetailsHtml({
+                    tile: selectedMapTile,
+                    visualSrc,
+                    imageHint,
+                    fieldAction: 'location-field',
+                    imageAction: 'upload-loc-image',
+                    genImageAction: 'gen-location-image',
+                    genPromptAction: 'gen-loc-prompt',
+                    showGenImage: this.isImageGenEnabled(),
+                    actionsHtml,
+                    sidePanelHtml
+                });
+
                 this.renderLocalStaticEntriesList();
                 this.renderLocalStaticEntryDetails();
             },
-
             /**
              * Renders the list of local static entries for a location.
-             */
-            renderLocalStaticEntriesList() {
+             */            renderLocalStaticEntriesList() {
                 // Access Controller state via WorldController
                 if (typeof WorldController === 'undefined') return;
                 const { selectedMapTile, selectedLocalStaticEntryId } = WorldController.RUNTIME;
@@ -44318,13 +44399,12 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 storyId: null,
                 draft: null,
                 selected: { x: 4, y: 4 },
-                previewUrls: {},
-                pendingBlobs: {},
-                scenarioCounts: {},
-                tileDraft: null,
-                tileImageSnapshot: null,
-                tileIsStart: false,
-                isSaving: false
+                scenarioOverrides: {},
+                generatingImages: new Set(),
+                dirty: false,
+                imagesDirty: false,
+                persistTimer: null,
+                persistChain: Promise.resolve()
             },
 
             /**
@@ -44351,16 +44431,18 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                     return;
                 }
 
-                this._discardPending();
                 this.RUNTIME.storyId = storyId;
                 this.RUNTIME.draft = JSON.parse(JSON.stringify(story.worldMap));
                 this.RUNTIME.selected = {
                     ...(this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation())
                 };
-                this.RUNTIME.scenarioCounts = this._buildScenarioCounts(story);
-                this.RUNTIME.tileDraft = null;
-                this.RUNTIME.tileImageSnapshot = null;
-                this.RUNTIME.tileIsStart = false;
+                this.RUNTIME.scenarioOverrides = this._buildScenarioOverrides(story);
+                this.RUNTIME.dirty = false;
+                this.RUNTIME.imagesDirty = false;
+                if (this.RUNTIME.persistTimer) {
+                    clearTimeout(this.RUNTIME.persistTimer);
+                    this.RUNTIME.persistTimer = null;
+                }
 
                 await this._preloadImages();
                 this.render();
@@ -44368,46 +44450,31 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Revokes preview object URLs that were never committed.
-             */
-            _discardPending() {
-                for (const url of Object.values(this.RUNTIME.previewUrls || {})) {
-                    try { URL.revokeObjectURL(url); } catch (e) { }
-                }
-                this.RUNTIME.previewUrls = {};
-                this.RUNTIME.pendingBlobs = {};
-                this.RUNTIME.tileDraft = null;
-                this.RUNTIME.tileImageSnapshot = null;
-                this.RUNTIME.tileIsStart = false;
-            },
-
-            /**
-             * Hands committed preview URLs to the shared world-image cache.
-             */
-            _commitPending() {
-                UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
-                for (const [key, url] of Object.entries(this.RUNTIME.previewUrls || {})) {
-                    UIManager.RUNTIME.worldImageCache[key] = url;
-                }
-                this.RUNTIME.previewUrls = {};
-                this.RUNTIME.pendingBlobs = {};
-            },
-
-            /**
-             * Counts how many scenarios override each tile, for the grid badges.
+             * Maps each tile key to the scenarios that override it.
              * @param {Object} story
-             * @returns {Object<string, number>}
+             * @returns {Object<string, string[]>}
              */
-            _buildScenarioCounts(story) {
-                const counts = {};
+            _buildScenarioOverrides(story) {
+                const map = {};
                 for (const scenario of (story.scenarios || [])) {
                     const overrides = scenario && scenario.worldMap ? scenario.worldMap.overrides : null;
                     if (!overrides || typeof overrides !== 'object') continue;
                     for (const key of Object.keys(overrides)) {
-                        counts[key] = (counts[key] || 0) + 1;
+                        if (!map[key]) map[key] = [];
+                        map[key].push(scenario.name || 'Unnamed Scenario');
                     }
                 }
-                return counts;
+                return map;
+            },
+
+            /**
+             * Returns the scenario names that override a tile.
+             * @param {number} x
+             * @param {number} y
+             * @returns {string[]}
+             */
+            _scenarioOverridesFor(x, y) {
+                return this.RUNTIME.scenarioOverrides[`${x},${y}`] || [];
             },
 
             /**
@@ -44454,14 +44521,13 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Resolves the display image for a tile, preferring unsaved previews.
+             * Resolves the display image for a tile.
              * @param {Object} tile
              * @returns {string}
              */
             _imageSrc(tile) {
                 if (!tile) return '';
                 const key = UTILITY.getLocationImageKey(tile);
-                if (key && this.RUNTIME.previewUrls[key]) return this.RUNTIME.previewUrls[key];
                 if (key && UIManager.RUNTIME.worldImageCache && UIManager.RUNTIME.worldImageCache[key]) {
                     return UIManager.RUNTIME.worldImageCache[key];
                 }
@@ -44483,12 +44549,12 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Builds the 8x8 editable grid.
+             * Builds the 8x8 editable grid using the same tile treatment as the
+             * narrative-level map editor.
              * @returns {string}
              */
             _gridHtml() {
                 const start = this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation();
-                const selected = this.RUNTIME.selected;
                 let html = '';
 
                 for (let y = 0; y < 8; y++) {
@@ -44497,35 +44563,42 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                         const name = tile && tile.name && tile.name !== 'Undefined' ? tile.name : '';
                         const src = this._imageSrc(tile);
                         const isStart = start.x === x && start.y === y;
-                        const isSelected = selected.x === x && selected.y === y;
-                        const overrideCount = this.RUNTIME.scenarioCounts[`${x},${y}`] || 0;
+                        const overrides = this._scenarioOverridesFor(x, y);
+                        const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
+                        const isPainting = !!key && this.RUNTIME.generatingImages.has(key);
 
                         const classes = [
-                            'aspect-square', 'relative', 'overflow-hidden', 'rounded-md', 'border',
-                            'bg-cover', 'bg-center', 'transition-all', 'duration-150',
-                            'flex', 'items-end', 'justify-center', 'p-1', 'text-center'
+                            'aspect-square', 'rounded', 'cursor-pointer', 'text-xs', 'p-1',
+                            'overflow-hidden', 'leading-tight', 'flex', 'items-center',
+                            'justify-center', 'text-center', 'transition-all', 'duration-200',
+                            'bg-cover', 'bg-center', 'relative'
                         ];
-                        if (isSelected) classes.push('border-teal-400', 'ring-2', 'ring-teal-400');
-                        else classes.push('border-gray-700/70', 'hover:border-teal-500/70');
-                        if (src) classes.push('bg-gray-900');
-                        else if (name) classes.push('bg-gradient-to-br', 'from-gray-700/90', 'to-gray-800/90');
-                        else classes.push('bg-gray-900/50');
+                        if (isPainting) classes.push('animate-pulse', 'bg-sky-950/60', 'border', 'border-sky-500/50', 'text-sky-300', 'cursor-not-allowed');
+                        else if (src) classes.push('bg-black/20', 'text-white', 'shadow-sm', 'text-shadow-sm');
+                        else if (name) classes.push('bg-gradient-to-br', 'from-gray-700/90', 'to-gray-800/90', 'hover:from-gray-600/90', 'hover:to-gray-700/90', 'text-gray-100', 'shadow-sm');
+                        else classes.push('bg-gradient-to-br', 'from-gray-800/40', 'to-gray-900/40', 'hover:from-gray-800/60', 'hover:to-gray-900/60', 'text-gray-500');
 
-                        const style = src ? ` style="background-image: url('${UTILITY.safeStyleUrl(src)}');"` : '';
-                        const label = name
-                            ? `<span class="relative z-10 text-[10px] sm:text-xs font-semibold leading-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,1)] line-clamp-2">${UTILITY.escapeHTML(name)}</span>`
-                            : `<span class="relative z-10 text-[10px] text-gray-500 font-mono">${x},${y}</span>`;
+                        if (isStart) classes.push('ring-2', 'ring-green-400', 'z-10');
+                        if (overrides.length > 0) classes.push('border', 'border-indigo-500/50');
+
+                        const bgStyle = src ? ` style="background-image: url('${UTILITY.safeStyleUrl(src)}');"` : '';
+                        const paintingOverlay = isPainting
+                            ? `<div class="absolute inset-0 bg-amber-950/70 flex flex-col items-center justify-center gap-1 z-20"><svg class="animate-spin w-4 h-4 text-amber-400" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span class="text-[9px] text-amber-300 uppercase font-bold tracking-wider hidden sm:inline">Painting...</span></div>`
+                            : '';
+                        const content = isPainting
+                            ? `<div class="flex flex-col items-center justify-center gap-1 relative z-10"><svg class="animate-spin w-4 h-4 text-sky-400" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><span class="text-[9px] uppercase font-bold tracking-wider hidden sm:inline">Building...</span></div>`
+                            : (src
+                                ? `<div class="absolute inset-0 bg-black/40"></div>${name ? `<span class="relative z-10">${UTILITY.escapeHTML(name)}</span>` : ''}`
+                                : (name ? `<span class="relative z-10">${UTILITY.escapeHTML(name)}</span>` : `<span class="text-[10px] font-mono text-gray-500">${x},${y}</span>`));
+
                         const startBadge = isStart
-                            ? `<span class="absolute top-1 left-1 z-20 bg-teal-500 text-black text-[8px] font-black px-1 py-0.5 rounded shadow">START</span>`
+                            ? `<span class="absolute top-1 left-1 z-20 bg-green-500 text-black text-[8px] font-black px-1 py-0.5 rounded shadow">START</span>`
                             : '';
-                        const overrideBadge = overrideCount > 0
-                            ? `<span class="absolute top-1 right-1 z-20 bg-indigo-500/90 text-white text-[8px] font-bold px-1 py-0.5 rounded shadow" title="${overrideCount} scenario override${overrideCount === 1 ? '' : 's'}">${overrideCount}</span>`
+                        const overrideBadge = overrides.length > 0
+                            ? `<span class="absolute top-1 right-1 z-20 bg-indigo-500/90 text-white text-[8px] font-bold px-1 py-0.5 rounded shadow" title="${this._attr(overrides.join(', '))}">${overrides.length}</span>`
                             : '';
 
-                        html += `<button type="button" data-action="story-map-select" data-x="${x}" data-y="${y}" class="${classes.join(' ')}"${style} title="${this._attr(name || `Tile ${x},${y}`)}">`
-                            + `<span class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none"></span>`
-                            + startBadge + overrideBadge + label
-                            + `</button>`;
+                        html += `<div class="${classes.join(' ')}"${bgStyle} data-action="story-map-select" data-x="${x}" data-y="${y}" title="${this._attr(name || `Tile ${x},${y}`)}">${paintingOverlay}${startBadge}${overrideBadge}${content}</div>`;
                     }
                 }
                 return html;
@@ -44550,90 +44623,64 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 return html;
             },
 
-            /**
-             * Builds the tile editor modal body for the selected tile.
+                        /**
+             * Builds the shared location editor for the selected story tile.
+             * Uses the same layout as the narrative-level location modal.
              * @returns {string}
              */
             _tileEditorHtml() {
-                const tile = this.RUNTIME.tileDraft;
+                const tile = this._tileAt(this.RUNTIME.selected.x, this.RUNTIME.selected.y);
                 if (!tile) return '';
                 const { x, y } = tile.coords;
-                const src = this._imageSrc(tile);
-                const isStart = this.RUNTIME.tileIsStart;
-                const imagePreview = src
-                    ? `<div class="w-full h-40 rounded-lg bg-cover bg-center border border-gray-700" style="background-image: url('${UTILITY.safeStyleUrl(src)}');"></div>`
-                    : `<div class="w-full h-40 rounded-lg border border-dashed border-gray-700 bg-black/30 flex items-center justify-center text-sm text-gray-500">No image yet</div>`;
+                const visualSrc = this._imageSrc(tile);
+                const imageHint = tile.imageUrl
+                    ? (tile.imageUrl.startsWith('local_idb_') ? 'Local Storage' : 'Legacy URL')
+                    : 'None';
+                const start = this.RUNTIME.draft.startLocation || {};
+                const isStart = start.x === x && start.y === y;
 
-                return `
-                    <div class="flex flex-col h-full">
-                        <div class="flex items-start justify-between gap-3 px-4 py-3 border-b border-gray-700/70 flex-shrink-0">
-                            <div>
-                                <h2 class="text-lg font-bold text-white">Tile (${x}, ${y})</h2>
-                                <p class="text-xs text-gray-400">Canonical content shared by every narrative in this story.</p>
-                            </div>
-                            <button type="button" data-action="story-map-tile-cancel" class="bg-black/40 hover:bg-gray-700 text-gray-300 hover:text-white p-2 rounded-full transition-colors" title="Close">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-                            </button>
+                const actionsHtml = DOM.html`
+                    <div class="pt-4 border-t border-gray-700">
+                        <label class="block text-sm font-bold text-gray-400 mb-2">Story Start</label>
+                        <button data-action="story-map-tile-start" ${isStart ? 'disabled' : ''} class="w-full font-bold py-2 px-4 rounded-lg transition-colors ${isStart ? 'bg-teal-600 text-white cursor-default' : 'bg-indigo-600/80 hover:bg-indigo-600 text-white'}">
+                            ${isStart ? 'Current Story Start' : 'Set As Story Start'}
+                        </button>
+                    </div>`.toString();
+
+                const overrides = this._scenarioOverridesFor(x, y);
+                const overrideItems = overrides.map(name => DOM.html`
+                    <div class="bg-indigo-900/20 border border-indigo-500/30 rounded-md p-2">
+                        <div class="font-semibold text-indigo-200 text-sm">${name}</div>
+                        <p class="text-xs text-gray-400 mt-0.5">Overrides this tile's content.</p>
+                    </div>`).join('');
+
+                const sidePanelHtml = DOM.html`
+                    <div class="h-1/2 flex flex-col min-h-[250px]">
+                        <div class="flex justify-between items-center mb-2">
+                            <h4 class="font-bold text-sm text-gray-300 flex items-center gap-2">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"></path></svg>
+                                Scenario Overrides
+                            </h4>
                         </div>
-
-                        <div class="flex-grow overflow-y-auto p-4 space-y-4 min-h-0">
-                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                <div class="text-xs text-gray-400">
-                                    ${isStart ? 'This tile is the current story start.' : 'New narratives start here when this is set.'}
-                                </div>
-                                <button type="button" data-action="story-map-tile-start" ${isStart ? 'disabled' : ''}
-                                    class="text-xs font-bold px-3 py-1.5 rounded border transition-colors ${isStart ? 'bg-teal-600 border-teal-500 text-white cursor-default' : 'bg-gray-800 border-gray-600 text-gray-300 hover:border-teal-500/70 hover:text-white'}">
-                                    ${isStart ? 'Current Story Start' : 'Set as Story Start'}
-                                </button>
-                            </div>
-
-                            <div>
-                                <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-tile-name">Name</label>
-                                <input id="story-map-tile-name" type="text" value="${this._attr(tile.name)}"
-                                    data-action="story-map-tile-field" data-field="name"
-                                    class="w-full bg-black/40 border border-gray-600 p-2.5 rounded-md text-sm text-white focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
-                                    placeholder="e.g., The Shattered Keep">
-                            </div>
-
-                            <div>
-                                <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-tile-description">Description</label>
-                                <textarea id="story-map-tile-description" rows="3"
-                                    data-action="story-map-tile-field" data-field="description"
-                                    class="w-full bg-black/40 border border-gray-600 p-2.5 rounded-md text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
-                                    placeholder="What a traveller sees and feels here.">${UTILITY.escapeHTML(tile.description || '')}</textarea>
-                            </div>
-
-                            <div>
-                                <label class="block text-xs font-bold text-gray-400 mb-1" for="story-map-tile-prompt">Environment Prompt</label>
-                                <textarea id="story-map-tile-prompt" rows="5"
-                                    data-action="story-map-tile-field" data-field="prompt"
-                                    class="w-full bg-black/40 border border-gray-600 p-2.5 rounded-md text-sm text-white resize-y focus:border-teal-500 focus:ring-1 focus:ring-teal-500"
-                                    placeholder="Sensory detail used for narration and image generation.">${UTILITY.escapeHTML(tile.prompt || '')}</textarea>
-                                <button type="button" data-action="story-map-tile-gen-prompt"
-                                    class="w-full mt-2 text-xs font-bold py-2 rounded border border-teal-500/50 bg-teal-950/60 hover:bg-teal-900/70 text-teal-200 transition-colors flex items-center justify-center gap-2">
-                                    ${UIManager.getAIGenIcon()} Generate Prompt with AI
-                                </button>
-                            </div>
-
-                            <div>
-                                <label class="block text-xs font-bold text-gray-400 mb-1">Image</label>
-                                ${imagePreview}
-                                <div class="flex gap-2 mt-2">
-                                    <label class="flex-1 cursor-pointer text-xs font-bold py-2 rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-center transition-colors">
-                                        Upload Image
-                                        <input type="file" accept="image/*" class="hidden" data-action="story-map-tile-image">
-                                    </label>
-                                    ${tile.imageUrl ? `<button type="button" data-action="story-map-tile-remove-image" class="text-xs font-bold px-3 py-2 rounded bg-red-900/50 hover:bg-red-800 border border-red-700/60 text-red-200 transition-colors">Remove Image</button>` : ''}
-                                </div>
+                        <div class="flex-grow border border-gray-700 rounded-lg overflow-hidden flex">
+                            <div class="w-full bg-black/20 p-3 overflow-y-auto ${overrides.length ? 'space-y-2' : 'flex items-center justify-center text-sm text-gray-500'}">
+                                ${overrides.length ? DOM.unsafe(overrideItems) : 'No scenarios override this tile.'}
                             </div>
                         </div>
+                    </div>`.toString();
 
-                        <div class="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-700/70 flex-shrink-0">
-                            <button type="button" data-action="story-map-tile-cancel" class="px-4 py-2 rounded-md bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-sm font-bold transition-colors">Cancel</button>
-                            <button type="button" data-action="story-map-tile-apply" class="px-4 py-2 rounded-md bg-teal-600 hover:bg-teal-500 border border-teal-500/40 text-white text-sm font-bold transition-colors">Apply Changes</button>
-                        </div>
-                    </div>
-                `;
+                return UIManager.buildLocationDetailsHtml({
+                    tile,
+                    visualSrc,
+                    imageHint,
+                    fieldAction: 'story-map-tile-field',
+                    imageAction: 'story-map-tile-image',
+                    genImageAction: 'story-map-tile-gen-image',
+                    genPromptAction: 'story-map-tile-gen-prompt',
+                    showGenImage: UIManager.isImageGenEnabled(),
+                    actionsHtml,
+                    sidePanelHtml
+                });
             },
 
             /**
@@ -44646,48 +44693,50 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Renders the story map editor: a full-width grid where each tile
-             * opens the dedicated tile editor modal.
+             * Renders the story map editor using the narrative-level layout:
+             * a centered 8x8 grid with clickable tiles.
              */
             render() {
                 const container = document.getElementById('story-map-modal-content');
                 if (!container || !this.RUNTIME.draft) return;
 
-                container.innerHTML = DOM.unsafe(`
-                    <div class="flex flex-col h-full">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-b border-gray-700/70 flex-shrink-0">
-                            <div>
-                                <h2 class="text-lg font-bold text-white">Story World Map</h2>
-                                <p class="text-xs text-gray-400">The canonical map for this story. Scenario overrides still win at runtime.</p>
-                            </div>
-                            <div class="flex items-center gap-2">
-                                <label class="text-xs font-bold text-gray-400" for="story-map-start-select">Story Start</label>
-                                <select id="story-map-start-select" data-action="story-map-start"
-                                    class="bg-black/40 border border-gray-600 p-2 rounded-md text-sm text-white focus:border-teal-500 focus:ring-1 focus:ring-teal-500">
-                                    ${this._startOptionsHtml()}
-                                </select>
-                            </div>
-                        </div>
+                const headerHTML = DOM.html`
+                <div class="p-4 border-b border-gray-700 flex flex-wrap gap-3 justify-between items-center bg-black/40 flex-shrink-0">
+                     <div>
+                         <h3 class="text-xl font-bold text-white flex items-center gap-2">
+                             <svg class="w-5 h-5 text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"></path></svg>
+                             Story World Map
+                         </h3>
+                         <p class="text-xs text-gray-400 mt-0.5">The canonical map for this story. Changes save automatically.</p>
+                     </div>
+                     <div class="flex flex-wrap items-center gap-3">
+                         <div class="flex items-center gap-2">
+                             <label class="text-xs text-gray-400 font-bold uppercase tracking-wide" for="story-map-start-select">Story Start</label>
+                             <select id="story-map-start-select" data-action="story-map-start" class="bg-black/40 border border-gray-600 p-2 rounded-md text-sm text-white focus:border-teal-500 focus:ring-1 focus:ring-teal-500">
+                                 ${DOM.unsafe(this._startOptionsHtml())}
+                             </select>
+                         </div>
+                         <button data-action="story-map-close" class="bg-black/40 hover:bg-gray-700 text-gray-300 hover:text-white p-2 rounded-full backdrop-blur-sm transition-colors shadow-lg" title="Close">
+                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                         </button>
+                     </div>
+                </div>`;
 
-                        <div class="flex-grow overflow-y-auto p-3 sm:p-5 min-h-0">
-                            <div class="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                                ${this._gridHtml()}
-                            </div>
-                            <p class="text-xs text-gray-500 mt-3">Click any tile to edit its name, description, environment prompt and image. Indigo badges mark tiles overridden by one or more scenarios.</p>
+                const contentHTML = DOM.html`
+                <div class="min-h-full w-full flex flex-col items-center justify-start p-4 sm:p-6">
+                    <div class="w-full max-w-3xl flex flex-col items-center my-auto">
+                        <p class="text-sm text-gray-400 mb-3 w-full text-left">Click any tile to edit details, set prompts, or manage the story start.</p>
+                        <div class="grid grid-cols-8 gap-1.5 w-full aspect-square min-w-[320px]">
+                            ${DOM.unsafe(this._gridHtml())}
                         </div>
-
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-gray-700/70 flex-shrink-0">
-                            <p class="text-xs text-gray-500">In-game edits are written back here automatically.</p>
-                            <div class="flex gap-2 justify-end">
-                                <button type="button" data-action="story-map-cancel" class="px-4 py-2 rounded-md bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-200 text-sm font-bold transition-colors">Cancel</button>
-                                <button type="button" data-action="story-map-save" class="px-4 py-2 rounded-md bg-teal-600 hover:bg-teal-500 border border-teal-500/40 text-white text-sm font-bold transition-colors">Save Map</button>
-                            </div>
-                        </div>
+                        <p class="text-xs text-gray-500 mt-3 w-full text-left">Indigo badges mark tiles overridden by one or more scenarios.</p>
                     </div>
-                `);
+                </div>`;
+
+                container.innerHTML = DOM.html`<div class="flex flex-col h-full w-full min-h-0 overflow-hidden">${headerHTML}<div class="flex-grow overflow-y-auto overflow-x-auto min-h-0 w-full">${contentHTML}</div></div>`.toString();
             },
 
-            /**
+                        /**
              * Opens the dedicated tile editor for a grid tile.
              * @param {DOMStringMap} ds
              */
@@ -44699,52 +44748,41 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Snapshots a tile into a draft and opens the tile editor modal.
+             * Selects a tile and opens the shared location editor.
              * @param {number} x
              * @param {number} y
              */
             openTileEditor(x, y) {
-                const tile = this._ensureTile(x, y);
-                const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
+                this._ensureTile(x, y);
                 this.RUNTIME.selected = { x, y };
-                this.RUNTIME.tileDraft = {
-                    coords: { x, y },
-                    name: tile.name || '',
-                    description: tile.description || '',
-                    prompt: tile.prompt || '',
-                    imageUrl: tile.imageUrl || ''
-                };
-                const start = this.RUNTIME.draft.startLocation || UTILITY.getDefaultStartLocation();
-                this.RUNTIME.tileIsStart = start.x === x && start.y === y;
-                this.RUNTIME.tileImageSnapshot = {
-                    key,
-                    blob: key ? (this.RUNTIME.pendingBlobs[key] || null) : null,
-                    url: key ? (this.RUNTIME.previewUrls[key] || null) : null
-                };
                 this.renderTileEditor();
                 AppController.openModal('story-map-tile-modal');
             },
 
             /**
-             * Writes an edited content field into the tile draft.
+             * Writes a live field edit into the story tile.
              * @param {DOMStringMap} ds
              * @param {*} val
              * @param {Event} e
              */
             updateTileField(ds, val, e) {
-                if (!this.RUNTIME.tileDraft) return;
                 const field = ds.field;
                 if (!UTILITY.LOCATION_CONTENT_FIELDS.includes(field)) return;
-                this.RUNTIME.tileDraft[field] = e && e.target ? e.target.value : (val || '');
+                const tile = this._tileAt(this.RUNTIME.selected.x, this.RUNTIME.selected.y);
+                if (!tile) return;
+                tile[field] = e && e.target ? e.target.value : (val || '');
+                this.schedulePersist();
             },
 
             /**
-             * Marks the tile draft as the story start. Applied on save.
+             * Sets the selected tile as the story start.
              */
             setTileStart() {
-                if (!this.RUNTIME.tileDraft) return;
-                this.RUNTIME.tileIsStart = true;
+                const { x, y } = this.RUNTIME.selected;
+                this.RUNTIME.draft.startLocation = { x, y };
+                this.schedulePersist();
                 this.renderTileEditor();
+                this.render();
             },
 
             /**
@@ -44756,64 +44794,65 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                 const [x, y] = String(val || '').split(',').map(Number);
                 if (!Number.isInteger(x) || !Number.isInteger(y)) return;
                 this.RUNTIME.draft.startLocation = { x, y };
+                this.schedulePersist();
                 this.render();
             },
 
             /**
-             * Stages an uploaded image for the tile draft. Committed on Save.
+             * Saves an uploaded image immediately, like the narrative editor.
              * @param {DOMStringMap} ds
              * @param {*} val
              * @param {Event} e
              */
-            handleTileImage(ds, val, e) {
+            async handleTileImage(ds, val, e) {
                 const file = e && e.target && e.target.files ? e.target.files[0] : null;
-                if (!file || !this.RUNTIME.tileDraft) return;
-                const { x, y } = this.RUNTIME.tileDraft.coords;
-
+                if (!file) return;
+                const { x, y } = this.RUNTIME.selected;
                 const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
                 if (!key) return;
 
-                const snapshot = this.RUNTIME.tileImageSnapshot;
-                const current = this.RUNTIME.previewUrls[key];
-                // Keep the snapshot URL alive so Cancel can restore it.
-                if (current && (!snapshot || current !== snapshot.url)) {
-                    try { URL.revokeObjectURL(current); } catch (err) { }
+                try {
+                    const ok = await DBService.saveImage(key, file);
+                    if (!ok) throw new Error('could not store the image');
+
+                    UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
+                    const old = UIManager.RUNTIME.worldImageCache[key];
+                    if (old) {
+                        try { URL.revokeObjectURL(old); } catch (err) { }
+                    }
+                    UIManager.RUNTIME.worldImageCache[key] = URL.createObjectURL(file);
+
+                    this._ensureTile(x, y).imageUrl = `local_idb_${key}`;
+                    this.RUNTIME.imagesDirty = true;
+                    this.schedulePersist();
+                    this.renderTileEditor();
+                    this.render();
+                } catch (err) {
+                    UIManager.showNotification('Could not save the tile image: ' + err.message, 'error');
                 }
-                this.RUNTIME.pendingBlobs[key] = file;
-                this.RUNTIME.previewUrls[key] = URL.createObjectURL(file);
-                this.RUNTIME.tileDraft.imageUrl = `local_idb_${key}`;
-                this.renderTileEditor();
             },
 
             /**
-             * Clears the tile draft image. The blob is pruned on save.
+             * Clears the selected tile image; the blob is pruned on the next save.
              */
             removeTileImage() {
-                if (!this.RUNTIME.tileDraft) return;
-                const { x, y } = this.RUNTIME.tileDraft.coords;
-                const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, { x, y });
-                const snapshot = this.RUNTIME.tileImageSnapshot;
-                if (key && this.RUNTIME.previewUrls[key]) {
-                    const current = this.RUNTIME.previewUrls[key];
-                    if (!snapshot || current !== snapshot.url) {
-                        try { URL.revokeObjectURL(current); } catch (err) { }
-                    }
-                    delete this.RUNTIME.previewUrls[key];
-                    delete this.RUNTIME.pendingBlobs[key];
-                }
-                this.RUNTIME.tileDraft.imageUrl = '';
+                const { x, y } = this.RUNTIME.selected;
+                const tile = this._tileAt(x, y);
+                if (!tile) return;
+                tile.imageUrl = '';
+                this.RUNTIME.imagesDirty = true;
+                this.schedulePersist();
                 this.renderTileEditor();
+                this.render();
             },
 
             /**
-             * Generates a sensory environment prompt for the tile draft.
+             * Generates a sensory environment prompt for the selected tile.
              * @param {DOMStringMap} ds
              * @param {*} val
              * @param {Event} e
              */
             async generateTilePrompt(ds, val, e) {
-                if (!this.RUNTIME.tileDraft) return;
-
                 const button = e && e.target ? e.target.closest('button') : null;
                 if (button) {
                     button.disabled = true;
@@ -44822,7 +44861,8 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
 
                 try {
                     const story = await DBService.getStory(this.RUNTIME.storyId);
-                    const tile = this.RUNTIME.tileDraft;
+                    const tile = this._tileAt(this.RUNTIME.selected.x, this.RUNTIME.selected.y);
+                    if (!tile) return;
                     const context = {
                         static_entries: (story && story.static_entries) || [],
                         worldMap: this.RUNTIME.draft
@@ -44837,6 +44877,7 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                             tile.description = sentences.slice(0, 3).join(' ').trim();
                         }
                     }
+                    this.schedulePersist();
                     this.renderTileEditor();
                 } catch (err) {
                     UIManager.showNotification('Could not generate the location prompt: ' + err.message, 'error');
@@ -44848,71 +44889,97 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
             },
 
             /**
-             * Copies the tile draft into the story map draft and closes the modal.
+             * Generates a background image for the selected tile.
              */
-            applyTileEdit() {
-                const tileDraft = this.RUNTIME.tileDraft;
-                if (!tileDraft) return;
-                const { x, y } = tileDraft.coords;
-                const target = this._ensureTile(x, y);
-                for (const field of UTILITY.LOCATION_CONTENT_FIELDS) {
-                    if (tileDraft[field] !== undefined) target[field] = tileDraft[field];
-                }
-                if (this.RUNTIME.tileIsStart) {
-                    this.RUNTIME.draft.startLocation = { x, y };
+            async generateTileImage() {
+                const tile = this._tileAt(this.RUNTIME.selected.x, this.RUNTIME.selected.y);
+                if (!tile) return;
+                const key = UTILITY.buildLocationImageKey(this.RUNTIME.storyId, tile.coords);
+                if (!key || this.RUNTIME.generatingImages.has(key)) return;
+                if (typeof ImageGenerationService === 'undefined') {
+                    UIManager.showNotification('Image generation is not configured.', 'error');
+                    return;
                 }
 
-                const snapshot = this.RUNTIME.tileImageSnapshot;
-                if (snapshot && snapshot.key && snapshot.url && snapshot.url !== this.RUNTIME.previewUrls[snapshot.key]) {
-                    try { URL.revokeObjectURL(snapshot.url); } catch (err) { }
-                }
-
-                this.RUNTIME.tileDraft = null;
-                this.RUNTIME.tileImageSnapshot = null;
-                this.RUNTIME.tileIsStart = false;
-                AppController.closeModal('story-map-tile-modal');
+                this.RUNTIME.generatingImages.add(key);
+                this.renderTileEditor();
                 this.render();
-            },
 
-            /**
-             * Discards the tile draft and restores any staged image snapshot.
-             */
-            cancelTileEdit() {
-                const snapshot = this.RUNTIME.tileImageSnapshot;
-                if (snapshot && snapshot.key) {
-                    const current = this.RUNTIME.previewUrls[snapshot.key];
-                    if (current && current !== snapshot.url) {
-                        try { URL.revokeObjectURL(current); } catch (err) { }
+                try {
+                    const story = await DBService.getStory(this.RUNTIME.storyId);
+                    const promptContent = (tile.prompt || tile.description || '').trim();
+                    const tags = story && Array.isArray(story.tags) && story.tags.length
+                        ? story.tags.join(', ')
+                        : 'environment';
+                    const imagePrompt = `Cinematic environment concept art, wide establishing shot. Setting: ${tile.name || 'Landscape'}. Details: ${promptContent}. Genre aesthetic: ${tags}. Atmospheric perspective, dramatic volumetric lighting, highly detailed textures, matte painting style, 8k resolution, photorealistic Unreal Engine 5 render.`.substring(0, 500);
+                    const negativePrompt = 'people, characters, faces, persons, human figures, crowds, text, watermark, signature, low quality, blurry, distorted, nsfw, nude';
+                    const settings = StateManager.data.globalSettings || {};
+                    const width = settings.imageGenWidth || 768;
+                    const height = Math.round((settings.imageGenHeight || 512) * 0.65) || 340;
+                    const blob = await ImageGenerationService.generateImage(imagePrompt, negativePrompt, { width, height });
+                    if (!blob) return;
+
+                    await DBService.saveImage(key, blob);
+                    UIManager.RUNTIME.worldImageCache = UIManager.RUNTIME.worldImageCache || {};
+                    const old = UIManager.RUNTIME.worldImageCache[key];
+                    if (old) {
+                        try { URL.revokeObjectURL(old); } catch (err) { }
                     }
-                    if (snapshot.blob) this.RUNTIME.pendingBlobs[snapshot.key] = snapshot.blob;
-                    else delete this.RUNTIME.pendingBlobs[snapshot.key];
-                    if (snapshot.url) this.RUNTIME.previewUrls[snapshot.key] = snapshot.url;
-                    else delete this.RUNTIME.previewUrls[snapshot.key];
+                    UIManager.RUNTIME.worldImageCache[key] = URL.createObjectURL(blob);
+
+                    tile.imageUrl = `local_idb_${key}`;
+                    this.RUNTIME.imagesDirty = true;
+                    this.schedulePersist();
+                } catch (err) {
+                    UIManager.showNotification('Could not generate the tile image: ' + err.message, 'error');
+                } finally {
+                    this.RUNTIME.generatingImages.delete(key);
+                    this.renderTileEditor();
+                    this.render();
                 }
-                this.RUNTIME.tileDraft = null;
-                this.RUNTIME.tileImageSnapshot = null;
-                this.RUNTIME.tileIsStart = false;
-                AppController.closeModal('story-map-tile-modal');
-                this.render();
             },
 
             /**
-             * Persists the draft to the story and prunes unreferenced images.
+             * Schedules an autosave after edits settle.
              */
-            async save() {
-                if (this.RUNTIME.isSaving) return;
+            schedulePersist() {
+                this.RUNTIME.dirty = true;
+                if (this.RUNTIME.persistTimer) clearTimeout(this.RUNTIME.persistTimer);
+                this.RUNTIME.persistTimer = setTimeout(() => {
+                    this.RUNTIME.persistTimer = null;
+                    this._queuePersist().catch(err => {
+                        console.error('StoryMapController: autosave failed', err);
+                        UIManager.showNotification('Could not save the story map: ' + err.message, 'error');
+                    });
+                }, 400);
+            },
+
+            /**
+             * Serializes saves so overlapping edits cannot clobber each other.
+             * @returns {Promise<void>}
+             */
+            _queuePersist() {
+                const run = this.RUNTIME.persistChain.then(
+                    () => this._persistDraft(),
+                    () => this._persistDraft()
+                );
+                this.RUNTIME.persistChain = run.catch(() => { });
+                return run;
+            },
+
+            /**
+             * Writes the current draft to the story record.
+             */
+            async _persistDraft() {
+                if (!this.RUNTIME.dirty || !this.RUNTIME.storyId) return;
+                this.RUNTIME.dirty = false;
                 const storyId = this.RUNTIME.storyId;
-                if (!storyId || !this.RUNTIME.draft) return;
-                this.RUNTIME.isSaving = true;
+                const pruneImages = this.RUNTIME.imagesDirty;
+                this.RUNTIME.imagesDirty = false;
 
                 try {
                     const story = await DBService.getStory(storyId);
                     if (!story) throw new Error('story not found');
-
-                    for (const [key, blob] of Object.entries(this.RUNTIME.pendingBlobs || {})) {
-                        const ok = await DBService.saveImage(key, blob);
-                        if (!ok) throw new Error('could not store a location image');
-                    }
 
                     story.worldMap = {
                         grid: JSON.parse(JSON.stringify(this.RUNTIME.draft.grid || [])),
@@ -44931,29 +44998,48 @@ OPENING SCENE: ${firstMsg.substring(0, 200)}`;
                         stub.last_modified = story.last_modified;
                     }
 
-                    this._commitPending();
-                    await StateManager.pruneStoryLocationImages(storyId);
-                    AppController.closeModal('story-map-modal');
-                    UIManager.showNotification('Story map saved.', 'success');
-                    if (UIManager.RUNTIME.viewingStoryId === storyId) {
-                        await UIManager.openStoryDetails(storyId);
-                    }
+                    if (pruneImages) await StateManager.pruneStoryLocationImages(storyId);
                 } catch (err) {
-                    console.error('StoryMapController: save failed', err);
-                    UIManager.showNotification('Could not save the story map: ' + err.message, 'error');
-                } finally {
-                    this.RUNTIME.isSaving = false;
+                    this.RUNTIME.dirty = true;
+                    if (pruneImages) this.RUNTIME.imagesDirty = true;
+                    throw err;
                 }
             },
 
             /**
-             * Discards the draft and closes both editor modals.
+             * Flushes any pending autosave immediately.
              */
-            cancel() {
-                this._discardPending();
+            async flushPersist() {
+                if (this.RUNTIME.persistTimer) {
+                    clearTimeout(this.RUNTIME.persistTimer);
+                    this.RUNTIME.persistTimer = null;
+                }
+                await this._queuePersist();
+            },
+
+            /**
+             * Closes the tile editor and refreshes the grid.
+             */
+            closeTileEditor() {
+                AppController.closeModal('story-map-tile-modal');
+                this.render();
+            },
+
+            /**
+             * Flushes pending edits and closes the editor.
+             */
+            async close() {
+                try {
+                    await this.flushPersist();
+                } catch (err) {
+                    console.error('StoryMapController: close flush failed', err);
+                }
                 AppController.closeModal('story-map-tile-modal');
                 AppController.closeModal('story-map-modal');
-            }
+                if (UIManager.RUNTIME.viewingStoryId === this.RUNTIME.storyId) {
+                    await UIManager.openStoryDetails(this.RUNTIME.storyId);
+                }
+            },
         };
 
 
@@ -54757,10 +54843,9 @@ Relationship | Alistair & Elara | Alistair has started to trust Elara after she 
                 ActionHandler.register('story-map-tile-image', (ds, val, e) => StoryMapController.handleTileImage(ds, val, e));
                 ActionHandler.register('story-map-tile-remove-image', () => StoryMapController.removeTileImage());
                 ActionHandler.register('story-map-tile-gen-prompt', (ds, val, e) => StoryMapController.generateTilePrompt(ds, val, e));
-                ActionHandler.register('story-map-tile-apply', () => StoryMapController.applyTileEdit());
-                ActionHandler.register('story-map-tile-cancel', () => StoryMapController.cancelTileEdit());
-                ActionHandler.register('story-map-save', () => StoryMapController.save());
-                ActionHandler.register('story-map-cancel', () => StoryMapController.cancel());
+                ActionHandler.register('story-map-tile-gen-image', () => StoryMapController.generateTileImage());
+                ActionHandler.register('story-map-tile-close', () => StoryMapController.closeTileEditor());
+                ActionHandler.register('story-map-close', () => StoryMapController.close());
                 ActionHandler.register('duplicate-story', (ds) => LibraryController.duplicateStory(ds.id));
                 ActionHandler.register('delete-story', (ds) => LibraryController.deleteStory(ds.id));
                 ActionHandler.register('gen-story-notes', (ds, val, e) => LibraryController.generateStoryNotesAI(e, ds.id));
@@ -54966,6 +55051,7 @@ Relationship | Alistair & Elara | Alistair has started to trust Elara after she 
                 ActionHandler.register('select-pending-move', (ds) => WorldController.selectPendingMove(parseInt(ds.x), parseInt(ds.y)));
                 ActionHandler.register('confirm-move', () => WorldController.confirmMove());
                 ActionHandler.register('select-map-tile', (ds) => WorldController.selectMapTile(parseInt(ds.x), parseInt(ds.y)));
+                ActionHandler.register('location-field', (ds, val) => WorldController.updateLocationDetail(ds.field, val));
                 ActionHandler.register('upload-loc-image', (ds, val, e) => WorldController.handleWorldMapLocationImageUpload(e, ds.x, ds.y));
                 ActionHandler.register('gen-loc-prompt', (ds, val, e) => WorldController.generateLocationPromptAI(e));
                 ActionHandler.register('set-destination', () => WorldController.setDestination());

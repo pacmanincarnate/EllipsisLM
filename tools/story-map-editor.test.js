@@ -1,14 +1,9 @@
 // Source-contract tests for the story-level world-map editor.
 //
 // The story owns canonical tile content. The editor authors that layer, while
-// scenarios and narratives apply sparse overrides on top at runtime. These
-// tests pin the wiring that would silently regress:
-//
-//   - the modal, controller, section tags and action bindings exist
-//   - the editor is reachable from the story details view
-//   - saving writes story.worldMap and never a narrative grid
-//   - uploaded images are staged until save, not written immediately
-//   - the scenario editor can inherit or override the story start
+// scenarios and narratives apply sparse overrides on top at runtime. The
+// story editor intentionally reuses the narrative-level location editor through
+// UIManager.buildLocationDetailsHtml so both scopes share one layout.
 'use strict';
 
 const test = require('node:test');
@@ -97,6 +92,7 @@ const storyMap = extractMethodSources('StoryMapController', [
     'open',
     'render',
     'renderTileEditor',
+    '_tileEditorHtml',
     'openTileEditor',
     'selectTile',
     'updateTileField',
@@ -104,12 +100,19 @@ const storyMap = extractMethodSources('StoryMapController', [
     'setStartFromSelect',
     'handleTileImage',
     'removeTileImage',
-    'applyTileEdit',
-    'cancelTileEdit',
-    'save',
-    'cancel'
+    'generateTilePrompt',
+    'generateTileImage',
+    'schedulePersist',
+    '_persistDraft',
+    'flushPersist',
+    'closeTileEditor',
+    'close'
 ]);
-const ui = extractMethodSources('UIManager', ['openStoryDetails']);
+const ui = extractMethodSources('UIManager', [
+    'openStoryDetails',
+    'buildLocationDetailsHtml',
+    'renderLocationDetailsModal'
+]);
 const library = extractMethodSources('LibraryController', [
     'populateScenarioEditor',
     'renderScenarioStartLocation',
@@ -162,72 +165,82 @@ test('both editor modals use z-index utilities that ship in the compiled stylesh
     assert.match(pkg.scripts['build:css'] || '', /tailwindcss/);
 });
 
-test('the open action is registered with ActionHandler', () => {
+test('the story actions are registered with ActionHandler', () => {
     assert.match(html, /ActionHandler\.register\(\s*['"]open-story-map['"]/);
     assert.match(html, /ActionHandler\.register\(\s*['"]story-map-select['"]/);
-    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-apply['"]/);
-    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-cancel['"]/);
-    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-save['"]/);
-    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-cancel['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-field['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-start['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-tile-close['"]/);
+    assert.match(html, /ActionHandler\.register\(\s*['"]story-map-close['"]/);
 });
 
-// ── Content model ──
+// ── Shared layout ──
 
-test('the main editor is a full-width grid and tile clicks open the tile modal', () => {
+test('both scopes render through the same location details builder', () => {
+    assert.match(ui.renderLocationDetailsModal, /buildLocationDetailsHtml/);
+    assert.match(storyMap._tileEditorHtml, /buildLocationDetailsHtml/);
+});
+
+test('the story map is a full-width grid and the tile editor is separate', () => {
     assert.match(storyMap.render, /_gridHtml/);
-    assert.doesNotMatch(storyMap.render, /_detailsHtml/, 'the grid must not share space with an inline form');
+    assert.doesNotMatch(storyMap.render, /_tileEditorHtml/, 'the grid must not embed the tile form');
     assert.match(storyMap.selectTile, /openTileEditor/);
     assert.match(storyMap.openTileEditor, /story-map-tile-modal/);
-    assert.match(storyMap.openTileEditor, /tileDraft/);
 });
 
-test('tile edits stay in a draft until applied', () => {
+// ── Live edits and autosave ──
+
+test('field edits write straight into the story tile and schedule a save', () => {
     assert.match(storyMap.updateTileField, /LOCATION_CONTENT_FIELDS/);
-    assert.match(storyMap.updateTileField, /tileDraft/);
-    assert.match(storyMap.applyTileEdit, /_ensureTile/);
-    assert.match(storyMap.applyTileEdit, /LOCATION_CONTENT_FIELDS/);
-    assert.doesNotMatch(storyMap.updateTileField, /_ensureTile/, 'typing must not mutate the story grid');
+    assert.match(storyMap.updateTileField, /_tileAt/);
+    assert.match(storyMap.updateTileField, /schedulePersist/);
 });
 
-test('the tile editor can set the story start on apply', () => {
-    assert.match(storyMap.setTileStart, /tileIsStart\s*=\s*true/);
-    assert.match(storyMap.applyTileEdit, /draft\.startLocation\s*=\s*\{\s*x,\s*y\s*\}/);
+test('changing the story start updates the draft and schedules a save', () => {
+    assert.match(storyMap.setTileStart, /draft\.startLocation\s*=\s*\{\s*x,\s*y\s*\}/);
+    assert.match(storyMap.setTileStart, /schedulePersist/);
     assert.match(storyMap.setStartFromSelect, /draft\.startLocation/);
+    assert.match(storyMap.setStartFromSelect, /schedulePersist/);
 });
-
-// ── Persistence ──
 
 test('saving writes the canonical story map and never a narrative grid', () => {
-    assert.match(storyMap.save, /DBService\.getStory/);
-    assert.match(storyMap.save, /story\.worldMap\s*=/);
-    assert.match(storyMap.save, /startLocation/);
-    assert.match(storyMap.save, /DBService\.saveStory/);
-    assert.doesNotMatch(storyMap.save, /saveNarrative/, 'story map saves must not write narrative records');
-    assert.doesNotMatch(storyMap.save, /ReactiveStore\.state\.worldMap/, 'the editor must not depend on the active narrative grid');
+    assert.match(storyMap._persistDraft, /DBService\.getStory/);
+    assert.match(storyMap._persistDraft, /story\.worldMap\s*=/);
+    assert.match(storyMap._persistDraft, /startLocation/);
+    assert.match(storyMap._persistDraft, /DBService\.saveStory/);
+    assert.doesNotMatch(storyMap._persistDraft, /saveNarrative/);
+    assert.doesNotMatch(storyMap._persistDraft, /ReactiveStore\.state\.worldMap/);
 });
 
 test('saving updates the library stub and prunes unreferenced images', () => {
-    assert.match(storyMap.save, /StateManager\.getLibrary/);
-    assert.match(storyMap.save, /stub\.worldMap\s*=\s*story\.worldMap/);
-    assert.match(storyMap.save, /pruneStoryLocationImages/);
+    assert.match(storyMap._persistDraft, /StateManager\.getLibrary/);
+    assert.match(storyMap._persistDraft, /stub\.worldMap\s*=\s*story\.worldMap/);
+    assert.match(storyMap._persistDraft, /pruneStoryLocationImages/);
 });
 
-test('uploaded images are staged until save', () => {
-    assert.match(storyMap.handleTileImage, /pendingBlobs/);
-    assert.match(storyMap.handleTileImage, /previewUrls/);
-    assert.doesNotMatch(storyMap.handleTileImage, /DBService\.saveImage/, 'uploads must not hit the database before save');
-    assert.match(storyMap.save, /DBService\.saveImage/);
+test('closing flushes pending edits', () => {
+    assert.match(storyMap.close, /flushPersist/);
+    assert.match(storyMap.close, /closeModal\('story-map-modal'\)/);
+    assert.doesNotMatch(storyMap.close, /_discardPending/);
 });
 
-test('cancelling a tile edit restores its image snapshot', () => {
-    assert.match(storyMap.cancelTileEdit, /tileImageSnapshot/);
-    assert.match(storyMap.cancelTileEdit, /pendingBlobs\[snapshot\.key\]/);
-    assert.doesNotMatch(storyMap.cancelTileEdit, /DBService\.saveStory/);
+// ── Images ──
+
+test('image uploads save immediately and schedule a story save', () => {
+    assert.match(storyMap.handleTileImage, /DBService\.saveImage/);
+    assert.match(storyMap.handleTileImage, /imageUrl\s*=\s*`local_idb_\$\{key\}`/);
+    assert.match(storyMap.handleTileImage, /schedulePersist/);
 });
 
-test('cancelling the whole editor discards staged images without touching the story', () => {
-    assert.match(storyMap.cancel, /_discardPending/);
-    assert.doesNotMatch(storyMap.cancel, /DBService\.saveStory/);
+test('removing an image clears the tile and schedules a save', () => {
+    assert.match(storyMap.removeTileImage, /imageUrl\s*=\s*''/);
+    assert.match(storyMap.removeTileImage, /schedulePersist/);
+});
+
+test('images can be generated for a story tile', () => {
+    assert.match(storyMap.generateTileImage, /ImageGenerationService\.generateImage/);
+    assert.match(storyMap.generateTileImage, /DBService\.saveImage/);
+    assert.match(storyMap.generateTileImage, /schedulePersist/);
 });
 
 // ── Scenario start ──
