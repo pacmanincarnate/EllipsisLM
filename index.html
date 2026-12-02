@@ -9080,6 +9080,15 @@
                     </div>
                 </div>
 
+                <!-- Generation Timeout -->
+                <div>
+                    <label class="block text-xs uppercase text-gray-400 font-bold mb-1">Generation Timeout (seconds)</label>
+                    <input type="number" id="image-gen-comfy-timeout" data-setting-key="comfyImageGenTimeout"
+                        placeholder="900" min="60" max="3600" step="30"
+                        class="w-full bg-black/30 border border-gray-600 rounded p-2 text-sm text-white focus:border-indigo-500">
+                    <p class="text-[11px] text-gray-500 mt-1">How long ComfyUI may go without any progress before the request is abandoned. Increase this for slow first-time model loads.</p>
+                </div>
+
                 <!-- Custom Workflow Profiles Studio -->
                 <div class="mt-6 pt-5 border-t border-gray-700/60 space-y-4">
                     <div class="flex items-center justify-between">
@@ -11582,6 +11591,9 @@
                 const cfg = parseFloat(options.cfg || globalSettings.comfyImageGenCfg || globalSettings.koboldImageGenCfg || 7.0);
                 const sampler_name = options.sampler || globalSettings.comfyImageGenSampler || "euler";
                 const scheduler = options.scheduler || globalSettings.comfyImageGenScheduler || "normal";
+                // First-run model loading can take well over three minutes. Treat this as
+                // an inactivity budget and let ComfyUI activity extend it.
+                const timeoutSeconds = Math.min(3600, Math.max(60, parseInt(globalSettings.comfyImageGenTimeout, 10) || 900));
                 const seed = Math.floor(Math.random() * 1000000000000000);
 
                 // Resolve Active Custom Workflow Profile if configured
@@ -11701,6 +11713,8 @@
                 let outputImages = null;
                 let executionError = null;
                 let targetPromptId = null;
+                let lastActivity = Date.now();
+                const noteActivity = () => { lastActivity = Date.now(); };
 
                 // Setup WebSocket monitoring
                 try {
@@ -11708,6 +11722,7 @@
                     const host = url.replace(/^https?:\/\//, '');
                     ws = new WebSocket(`${wsProtocol}//${host}/ws?clientId=${clientId}`);
                     ws.onmessage = (event) => {
+                        noteActivity();
                         try {
                             const msg = JSON.parse(event.data);
                             if (msg.type === 'progress') {
@@ -11770,11 +11785,12 @@
                     throw queueErr;
                 }
 
-                // Await completion with polling fallback
-                const startTime = Date.now();
-                const TIMEOUT_MS = 180000; // 3 minutes timeout
+                // Await completion with polling fallback. The budget resets on
+                // WebSocket messages and while the prompt is still queued/running,
+                // so slow first-time model loads do not trip the timeout.
+                noteActivity();
 
-                while (Date.now() - startTime < TIMEOUT_MS) {
+                while (Date.now() - lastActivity < timeoutSeconds * 1000) {
                     if (executionError) {
                         let cleanErr = executionError;
                         if (cleanErr.includes("CUDA out of memory")) {
@@ -11795,6 +11811,7 @@
                             const histData = await histRes.json();
                             const item = histData[targetPromptId];
                             if (item) {
+                                noteActivity();
                                 if (item.status && item.status.status_str === 'error') {
                                     const msg = (item.status.messages && item.status.messages[0]) ? item.status.messages[0] : "Execution failed";
                                     throw new Error(`ComfyUI Error: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
@@ -11821,13 +11838,26 @@
                         }
                     }
 
+                    // /history is empty until the job finishes, so also confirm the
+                    // prompt is still queued or running. This covers model loading.
+                    try {
+                        const queueRes = await fetch(`${url}/queue`);
+                        if (queueRes.ok) {
+                            const queueData = await queueRes.json();
+                            const isOurs = (entry) => Array.isArray(entry) && entry[1] === targetPromptId;
+                            const stillQueued = (Array.isArray(queueData.queue_running) && queueData.queue_running.some(isOurs))
+                                || (Array.isArray(queueData.queue_pending) && queueData.queue_pending.some(isOurs));
+                            if (stillQueued) noteActivity();
+                        }
+                    } catch (_) { }
+
                     await new Promise(r => setTimeout(r, 600));
                 }
 
                 if (ws) { try { ws.close(); } catch (e) { } }
 
                 if (!outputImages || outputImages.length === 0) {
-                    throw new Error("ComfyUI generation timed out or produced no output image.");
+                    throw new Error(`ComfyUI generation timed out after ${timeoutSeconds}s without progress. If this is the first generation, the model may still be loading — increase the ComfyUI generation timeout in Settings and try again.`);
                 }
 
                 // Download image
@@ -19528,6 +19558,7 @@ Example output: "Atmospheric dark ambient instrumental, 70 BPM, deep synthesizer
                 return {
                     apiProvider: 'koboldcpp',
                     imageGenBackend: 'disabled',
+                    comfyImageGenTimeout: 900,
                     comfyWorkflowProfiles: [],
                     comfyActiveTxt2ImgProfileId: 'builtin',
                     comfyActiveImg2ImgProfileId: 'builtin',
@@ -34200,7 +34231,7 @@ Output Schema:
                     'geminiModel', 'webllmModel',
                     // Image Gen Keys
                     'imageGenBackend', 'comfyImageGenUrl', 'comfyImageGenCheckpoint', 'comfyImageGenWidth', 'comfyImageGenHeight',
-                    'comfyImageGenSampler', 'comfyImageGenScheduler', 'comfyImageGenSteps', 'comfyImageGenCfg',
+                    'comfyImageGenSampler', 'comfyImageGenScheduler', 'comfyImageGenSteps', 'comfyImageGenCfg', 'comfyImageGenTimeout',
                     'comfyWorkflowProfiles', 'comfyActiveTxt2ImgProfileId', 'comfyActiveImg2ImgProfileId',
                     'koboldImageGenUrl', 'imageGenOpenRouterKey', 'imageGenOpenRouterModel',
                     'imageGenWidth', 'imageGenHeight',
@@ -35628,6 +35659,7 @@ Output Schema:
                 if (document.getElementById('image-gen-comfy-scheduler')) setListener('image-gen-comfy-scheduler', 'comfyImageGenScheduler');
                 if (document.getElementById('image-gen-comfy-steps')) setListener('image-gen-comfy-steps', 'comfyImageGenSteps');
                 if (document.getElementById('image-gen-comfy-cfg')) setListener('image-gen-comfy-cfg', 'comfyImageGenCfg');
+                if (document.getElementById('image-gen-comfy-timeout')) setListener('image-gen-comfy-timeout', 'comfyImageGenTimeout');
 
                 if (document.getElementById('image-gen-kobold-url')) setListener('image-gen-kobold-url', 'koboldImageGenUrl');
                 if (document.getElementById('image-gen-width')) setListener('image-gen-width', 'imageGenWidth');
