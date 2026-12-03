@@ -8918,6 +8918,15 @@
                 </select>
             </div>
 
+            <!-- Image Generation Timeout (all backends) -->
+            <div class="mb-4">
+                <label class="block text-sm font-bold text-gray-400 mb-2">Image Generation Timeout (seconds)</label>
+                <input type="number" id="image-gen-timeout" data-setting-key="imageGenTimeoutSeconds"
+                    placeholder="900" min="60" max="3600" step="30"
+                    class="w-full rounded-lg p-3 bg-gray-700 border border-gray-600 text-white focus:border-indigo-500 transition-colors">
+                <p class="text-xs text-gray-500 mt-1">Maximum time to wait for any image backend. Local engines may need longer on the first run while models load.</p>
+            </div>
+
             <!-- Art Style Selector -->
             <div class="mb-4">
                 <label class="block text-sm font-bold text-gray-400 mb-2">Art Style (Story Specific)</label>
@@ -9078,15 +9087,6 @@
                             placeholder="7.0" step="0.5" min="1" max="25"
                             class="w-full bg-black/30 border border-gray-600 rounded p-2 text-sm text-white focus:border-indigo-500">
                     </div>
-                </div>
-
-                <!-- Generation Timeout -->
-                <div>
-                    <label class="block text-xs uppercase text-gray-400 font-bold mb-1">Generation Timeout (seconds)</label>
-                    <input type="number" id="image-gen-comfy-timeout" data-setting-key="comfyImageGenTimeout"
-                        placeholder="900" min="60" max="3600" step="30"
-                        class="w-full bg-black/30 border border-gray-600 rounded p-2 text-sm text-white focus:border-indigo-500">
-                    <p class="text-[11px] text-gray-500 mt-1">How long ComfyUI may go without any progress before the request is abandoned. Increase this for slow first-time model loads.</p>
                 </div>
 
                 <!-- Custom Workflow Profiles Studio -->
@@ -11256,6 +11256,30 @@
         const ImageGenerationService = {
 
             /**
+             * Resolves the shared image-generation timeout. This is an inactivity
+             * or request budget used by every backend, including local engines
+             * that may still be loading a model on the first run.
+             * @returns {number} Seconds, clamped to 60-3600.
+             */
+            _getImageGenTimeoutSeconds() {
+                const settings = (StateManager && StateManager.data && StateManager.data.globalSettings) || {};
+                const raw = settings.imageGenTimeoutSeconds !== undefined
+                    ? settings.imageGenTimeoutSeconds
+                    : settings.comfyImageGenTimeout;
+                const parsed = parseInt(raw, 10);
+                const seconds = Number.isFinite(parsed) ? parsed : 900;
+                return Math.min(3600, Math.max(60, seconds));
+            },
+
+            /**
+             * Resolves the shared image-generation timeout in milliseconds.
+             * @returns {number}
+             */
+            _getImageGenTimeoutMs() {
+                return this._getImageGenTimeoutSeconds() * 1000;
+            },
+
+            /**
              * Canonical 7-Node ComfyUI txt2img Workflow (Standard Core Nodes)
              */
             COMFY_TXT2IMG_WORKFLOW: {
@@ -11593,7 +11617,7 @@
                 const scheduler = options.scheduler || globalSettings.comfyImageGenScheduler || "normal";
                 // First-run model loading can take well over three minutes. Treat this as
                 // an inactivity budget and let ComfyUI activity extend it.
-                const timeoutSeconds = Math.min(3600, Math.max(60, parseInt(globalSettings.comfyImageGenTimeout, 10) || 900));
+                const timeoutSeconds = this._getImageGenTimeoutSeconds();
                 const seed = Math.floor(Math.random() * 1000000000000000);
 
                 // Resolve Active Custom Workflow Profile if configured
@@ -11765,7 +11789,8 @@
                     const promptRes = await fetch(`${url}/prompt`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ client_id: clientId, prompt: workflow })
+                        body: JSON.stringify({ client_id: clientId, prompt: workflow }),
+                        signal: AbortSignal.timeout(this._getImageGenTimeoutMs())
                     });
 
                     if (!promptRes.ok) {
@@ -11782,6 +11807,9 @@
                     targetPromptId = promptData.prompt_id;
                 } catch (queueErr) {
                     if (ws) { try { ws.close(); } catch (e) { } }
+                    if (queueErr && queueErr.name === 'TimeoutError') {
+                        throw new Error(`ComfyUI did not accept the prompt within ${timeoutSeconds}s. Increase the image generation timeout in Settings and try again.`);
+                    }
                     throw queueErr;
                 }
 
@@ -11806,7 +11834,9 @@
 
                     // Polling fallback to /history
                     try {
-                        const histRes = await fetch(`${url}/history/${targetPromptId}`);
+                        const histRes = await fetch(`${url}/history/${targetPromptId}`, {
+                            signal: AbortSignal.timeout(15000)
+                        });
                         if (histRes.ok) {
                             const histData = await histRes.json();
                             const item = histData[targetPromptId];
@@ -11841,7 +11871,9 @@
                     // /history is empty until the job finishes, so also confirm the
                     // prompt is still queued or running. This covers model loading.
                     try {
-                        const queueRes = await fetch(`${url}/queue`);
+                        const queueRes = await fetch(`${url}/queue`, {
+                            signal: AbortSignal.timeout(15000)
+                        });
                         if (queueRes.ok) {
                             const queueData = await queueRes.json();
                             const isOurs = (entry) => Array.isArray(entry) && entry[1] === targetPromptId;
@@ -11863,7 +11895,9 @@
                 // Download image
                 const imgInfo = outputImages[0];
                 const viewUrl = `${url}/view?filename=${encodeURIComponent(imgInfo.filename)}&subfolder=${encodeURIComponent(imgInfo.subfolder || '')}&type=${encodeURIComponent(imgInfo.type || 'output')}`;
-                const imgRes = await fetch(viewUrl);
+                const imgRes = await fetch(viewUrl, {
+                    signal: AbortSignal.timeout(this._getImageGenTimeoutMs())
+                });
                 if (!imgRes.ok) {
                     throw new Error(`Failed to download rendered image from ComfyUI (${imgRes.status})`);
                 }
@@ -11993,6 +12027,7 @@
              * KoboldCPP (SDAPI Compatible) Adapter
              */
             async _generateKoboldCPP(prompt, negativePrompt, options, initImage = null) {
+                const timeoutMs = this._getImageGenTimeoutMs();
                 // If running in Electron with configured Krea 2 Turbo models, execute silent process swap
                 if (window.electronBridge && window.electronBridge.krea) {
                     try {
@@ -12007,7 +12042,8 @@
                                 steps: norm.steps,
                                 cfgScale: norm.cfgScale,
                                 initImage: initImage ? await UTILITY.blobToBase64(initImage) : null,
-                                denoisingStrength: options && options.denoising_strength ? options.denoising_strength : 0.55
+                                denoisingStrength: options && options.denoising_strength ? options.denoising_strength : 0.55,
+                                timeoutMs: timeoutMs
                             });
                             if (!res || !res.success) {
                                 throw new Error(res && res.error ? res.error : "Krea 2 Turbo generation failed");
@@ -12053,7 +12089,8 @@
                     const response = await fetch(endpoint, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
+                        body: JSON.stringify(payload),
+                        signal: AbortSignal.timeout(timeoutMs)
                     });
 
                     if (!response.ok) {
@@ -12070,6 +12107,9 @@
                     }
                 } catch (e) {
                     console.error("KoboldCPP Image Gen Failed:", e);
+                    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+                        throw new Error(`KoboldCPP did not finish within ${Math.round(timeoutMs / 1000)}s. Increase the image generation timeout in Settings if the model is still loading.`);
+                    }
                     throw e;
                 }
             },
@@ -12077,12 +12117,16 @@
             /**
              * Executes an HTTP request with automatic exponential backoff retry on HTTP 429 or 5xx errors.
              */
-            async _fetchWithRetry(url, fetchOptions, maxRetries = 3) {
+            async _fetchWithRetry(url, fetchOptions, maxRetries = 3, timeoutMs = this._getImageGenTimeoutMs()) {
                 let lastResponse = null;
                 let lastError = null;
                 for (let attempt = 0; attempt <= maxRetries; attempt++) {
                     try {
-                        const response = await fetch(url, fetchOptions);
+                        const options = { ...fetchOptions };
+                        if (timeoutMs > 0 && !options.signal) {
+                            options.signal = AbortSignal.timeout(timeoutMs);
+                        }
+                        const response = await fetch(url, options);
                         if (response.ok) return response;
                         if ((response.status === 429 || response.status === 502 || response.status === 503 || response.status === 504) && attempt < maxRetries) {
                             const delayMs = 2000 * Math.pow(2, attempt);
@@ -12093,6 +12137,9 @@
                         return response;
                     } catch (err) {
                         lastError = err;
+                        if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+                            throw new Error(`Image generation request timed out after ${Math.round(timeoutMs / 1000)}s. Increase the image generation timeout in Settings if the backend is still loading.`);
+                        }
                         if (attempt < maxRetries) {
                             const delayMs = 2000 * Math.pow(2, attempt);
                             console.warn(`[ImageGen] Network error calling ${url}: ${err.message}. Retrying in ${delayMs}ms...`);
@@ -12199,7 +12246,7 @@
                                 if (!url.startsWith('http') && url.length > 100 && /^[A-Za-z0-9+/=\s]+$/.test(url)) {
                                     return UTILITY.base64ToBlob(url.replace(/\s+/g, ''), 'image/png');
                                 }
-                                const imgRes = await fetch(url);
+                                const imgRes = await fetch(url, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) });
                                 if (!imgRes.ok) throw new Error(`Failed to fetch generated image URL (${imgRes.status})`);
                                 return await imgRes.blob();
                             }
@@ -12238,7 +12285,7 @@
                             url = url.replace(/[.,;!?]$/, '');
                             console.log("OpenRouter: Extracting URL:", url);
                             try {
-                                const imgRes = await fetch(url);
+                                const imgRes = await fetch(url, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) });
                                 const blob = await imgRes.blob();
                                 if (blob.type.startsWith('image/')) return blob;
                             } catch (e) {
@@ -12324,7 +12371,7 @@
                                     const mime = header.split(':')[1].split(';')[0];
                                     return UTILITY.base64ToBlob(b64, mime);
                                 }
-                                return await (await fetch(item.url)).blob();
+                                return await (await fetch(item.url, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) })).blob();
                             }
                             if (item.b64_json) {
                                 return UTILITY.base64ToBlob(item.b64_json, 'image/png');
@@ -12369,13 +12416,13 @@
                                     const mime = header.split(':')[1].split(';')[0];
                                     return UTILITY.base64ToBlob(b64, mime);
                                 }
-                                return await (await fetch(imgUrl)).blob();
+                                return await (await fetch(imgUrl, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) })).blob();
                             }
                         }
                         const content = msg.content || "";
                         const urlMatch = content.match(/https?:\/\/[^\s<>)\]}]+/);
                         if (urlMatch) {
-                            return await (await fetch(urlMatch[0])).blob();
+                            return await (await fetch(urlMatch[0], { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) })).blob();
                         }
                     }
 
@@ -19558,7 +19605,7 @@ Example output: "Atmospheric dark ambient instrumental, 70 BPM, deep synthesizer
                 return {
                     apiProvider: 'koboldcpp',
                     imageGenBackend: 'disabled',
-                    comfyImageGenTimeout: 900,
+                    imageGenTimeoutSeconds: 900,
                     comfyWorkflowProfiles: [],
                     comfyActiveTxt2ImgProfileId: 'builtin',
                     comfyActiveImg2ImgProfileId: 'builtin',
@@ -34230,8 +34277,8 @@ Output Schema:
                     'requestFirstByteTimeoutSeconds',
                     'geminiModel', 'webllmModel',
                     // Image Gen Keys
-                    'imageGenBackend', 'comfyImageGenUrl', 'comfyImageGenCheckpoint', 'comfyImageGenWidth', 'comfyImageGenHeight',
-                    'comfyImageGenSampler', 'comfyImageGenScheduler', 'comfyImageGenSteps', 'comfyImageGenCfg', 'comfyImageGenTimeout',
+                    'imageGenBackend', 'imageGenTimeoutSeconds', 'comfyImageGenUrl', 'comfyImageGenCheckpoint', 'comfyImageGenWidth', 'comfyImageGenHeight',
+                    'comfyImageGenSampler', 'comfyImageGenScheduler', 'comfyImageGenSteps', 'comfyImageGenCfg',
                     'comfyWorkflowProfiles', 'comfyActiveTxt2ImgProfileId', 'comfyActiveImg2ImgProfileId',
                     'koboldImageGenUrl', 'imageGenOpenRouterKey', 'imageGenOpenRouterModel',
                     'imageGenWidth', 'imageGenHeight',
@@ -35640,6 +35687,7 @@ Output Schema:
                     // Trigger visibility update if valid
                     AppController.updateImageGenSettingsVisibility();
                 });
+                if (document.getElementById('image-gen-timeout')) setListener('image-gen-timeout', 'imageGenTimeoutSeconds');
 
                 // Art Style Binding (Explicit)
                 const artStyleSelect = document.getElementById('image-gen-art-style');
@@ -35659,7 +35707,6 @@ Output Schema:
                 if (document.getElementById('image-gen-comfy-scheduler')) setListener('image-gen-comfy-scheduler', 'comfyImageGenScheduler');
                 if (document.getElementById('image-gen-comfy-steps')) setListener('image-gen-comfy-steps', 'comfyImageGenSteps');
                 if (document.getElementById('image-gen-comfy-cfg')) setListener('image-gen-comfy-cfg', 'comfyImageGenCfg');
-                if (document.getElementById('image-gen-comfy-timeout')) setListener('image-gen-comfy-timeout', 'comfyImageGenTimeout');
 
                 if (document.getElementById('image-gen-kobold-url')) setListener('image-gen-kobold-url', 'koboldImageGenUrl');
                 if (document.getElementById('image-gen-width')) setListener('image-gen-width', 'imageGenWidth');

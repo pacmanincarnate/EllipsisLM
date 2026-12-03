@@ -1,9 +1,9 @@
-// Source-contract tests for the ComfyUI generation timeout.
+// Source-contract tests for the shared image-generation timeout.
 //
-// A fixed three-minute cap failed first-time local runs because ComfyUI can
-// spend several minutes loading checkpoints before it reports progress. The
-// timeout is now an inactivity budget, configurable in Settings, and extended
-// while the prompt remains queued/running.
+// Every backend can hit the same first-run failure mode: local engines may
+// spend minutes loading a model before they produce any output. The timeout is
+// now a shared, configurable budget used by ComfyUI, KoboldCPP/Krea and the
+// cloud adapters instead of a fixed three-minute cap.
 'use strict';
 
 const test = require('node:test');
@@ -13,6 +13,7 @@ const path = require('node:path');
 const acorn = require('acorn');
 
 const html = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
+const mainJs = fs.readFileSync(path.resolve(__dirname, '..', 'electron', 'main.js'), 'utf8');
 
 function inlineScripts(source) {
     const blocks = [];
@@ -60,7 +61,7 @@ function findObjectExpression(ast, bindingName) {
     return null;
 }
 
-function extractMethodSource(bindingName, methodName) {
+function extractMethods(bindingName, methodNames) {
     for (const block of inlineScripts(html)) {
         if (!block.js.includes(`const ${bindingName} = {`)) continue;
         const ast = acorn.parse(block.js, {
@@ -70,47 +71,91 @@ function extractMethodSource(bindingName, methodName) {
         });
         const objectNode = findObjectExpression(ast, bindingName);
         if (!objectNode) continue;
+
+        const sources = {};
         for (const prop of objectNode.properties) {
             if (!prop.key) continue;
             const name = prop.key.name || prop.key.value;
-            if (name === methodName) return block.js.slice(prop.start, prop.end);
+            if (methodNames.includes(name)) {
+                sources[name] = block.js.slice(prop.start, prop.end);
+            }
         }
+        const missing = methodNames.filter(name => !sources[name]);
+        if (missing.length) throw new Error(`${bindingName} is missing methods: ${missing.join(', ')}`);
+        return sources;
     }
-    throw new Error(`${bindingName}.${methodName} not found in index.html`);
+    throw new Error(`${bindingName} definition not found in index.html`);
 }
 
-const comfy = extractMethodSource('ImageGenerationService', '_generateComfyUI');
+const image = extractMethods('ImageGenerationService', [
+    '_getImageGenTimeoutSeconds',
+    '_getImageGenTimeoutMs',
+    '_generateComfyUI',
+    '_generateKoboldCPP',
+    '_generateOpenRouter',
+    '_generateNanoGPT',
+    '_fetchWithRetry'
+]);
 
-test('the ComfyUI timeout is configurable and defaults to 15 minutes', () => {
-    assert.match(html, /comfyImageGenTimeout:\s*900/);
-    assert.match(html, /comfyImageGenTimeout/);
-    assert.match(comfy, /globalSettings\.comfyImageGenTimeout/);
-    assert.match(comfy, /Math\.min\(3600, Math\.max\(60/);
+// ── Shared setting ──
+
+test('one shared timeout setting defaults to 15 minutes', () => {
+    assert.match(html, /imageGenTimeoutSeconds:\s*900/);
+    assert.match(html, /'imageGenTimeoutSeconds'/);
+    assert.match(image._getImageGenTimeoutSeconds, /imageGenTimeoutSeconds/);
+    assert.match(image._getImageGenTimeoutSeconds, /Math\.min\(3600, Math\.max\(60/);
+    assert.match(image._getImageGenTimeoutMs, /this\._getImageGenTimeoutSeconds\(\) \* 1000/);
 });
 
-test('the timeout is an inactivity budget extended by ComfyUI activity', () => {
-    assert.match(comfy, /let lastActivity = Date\.now\(\)/);
-    assert.match(comfy, /const noteActivity = \(\) =>/);
-    assert.match(comfy, /ws\.onmessage = \(event\) => \{\s*noteActivity\(\)/);
-    assert.match(comfy, /Date\.now\(\) - lastActivity < timeoutSeconds \* 1000/);
+test('the timeout is exposed in the shared Image Generation settings', () => {
+    assert.match(html, /id="image-gen-timeout"[^>]*data-setting-key="imageGenTimeoutSeconds"/);
+    assert.match(html, /Image Generation Timeout \(seconds\)/);
+    assert.match(html, /setListener\('image-gen-timeout', 'imageGenTimeoutSeconds'\)/);
+    assert.doesNotMatch(html, /image-gen-comfy-timeout/);
 });
 
-test('queued or running prompts keep the timeout alive while models load', () => {
-    assert.match(comfy, /\/queue/);
-    assert.match(comfy, /queue_running/);
-    assert.match(comfy, /queue_pending/);
-    assert.match(comfy, /if \(stillQueued\) noteActivity\(\)/);
+// ── ComfyUI ──
+
+test('ComfyUI uses the shared inactivity budget', () => {
+    assert.match(image._generateComfyUI, /this\._getImageGenTimeoutSeconds\(\)/);
+    assert.match(image._generateComfyUI, /let lastActivity = Date\.now\(\)/);
+    assert.match(image._generateComfyUI, /const noteActivity = \(\) =>/);
+    assert.match(image._generateComfyUI, /Date\.now\(\) - lastActivity < timeoutSeconds \* 1000/);
+    assert.doesNotMatch(image._generateComfyUI, /180000/);
 });
 
-test('the old fixed three-minute cap is gone and the error is actionable', () => {
-    assert.doesNotMatch(comfy, /180000/);
-    assert.match(comfy, /timed out after \$\{timeoutSeconds\}s without progress/);
-    assert.match(comfy, /increase the ComfyUI generation timeout in Settings/);
+test('ComfyUI queue activity keeps slow model loads alive', () => {
+    assert.match(image._generateComfyUI, /\/queue/);
+    assert.match(image._generateComfyUI, /queue_running/);
+    assert.match(image._generateComfyUI, /queue_pending/);
+    assert.match(image._generateComfyUI, /if \(stillQueued\) noteActivity\(\)/);
+    assert.match(image._generateComfyUI, /timed out after \$\{timeoutSeconds\}s without progress/);
 });
 
-test('the timeout is exposed in the ComfyUI settings UI', () => {
-    assert.match(html, /id="image-gen-comfy-timeout"[^>]*data-setting-key="comfyImageGenTimeout"/);
-    assert.match(html, /Generation Timeout \(seconds\)/);
-    assert.match(html, /'comfyImageGenTimeout'/);
-    assert.match(html, /setListener\('image-gen-comfy-timeout', 'comfyImageGenTimeout'\)/);
+// ── KoboldCPP / Krea ──
+
+test('KoboldCPP HTTP requests use the shared timeout', () => {
+    assert.match(image._generateKoboldCPP, /this\._getImageGenTimeoutMs\(\)/);
+    assert.match(image._generateKoboldCPP, /signal:\s*AbortSignal\.timeout\(timeoutMs\)/);
+    assert.match(image._generateKoboldCPP, /timeoutMs:\s*timeoutMs/);
+    assert.match(image._generateKoboldCPP, /Increase the image generation timeout in Settings/);
+});
+
+test('the Krea bridge receives and honours the shared timeout', () => {
+    assert.match(mainJs, /payload\.timeoutMs/);
+    assert.match(mainJs, /while \(Date\.now\(\) - startTime < timeoutMs\)/);
+    assert.match(mainJs, /timeout: timeoutMs/);
+    assert.match(mainJs, /Increase the image generation timeout in Settings/);
+    assert.doesNotMatch(mainJs, /timeout: 180000/);
+    assert.doesNotMatch(mainJs, /const timeoutMs = 90000/);
+});
+
+// ── Cloud adapters ──
+
+test('cloud adapters inherit the shared timeout through _fetchWithRetry', () => {
+    assert.match(image._fetchWithRetry, /timeoutMs = this\._getImageGenTimeoutMs\(\)/);
+    assert.match(image._fetchWithRetry, /AbortSignal\.timeout\(timeoutMs\)/);
+    assert.match(image._fetchWithRetry, /Increase the image generation timeout in Settings/);
+    assert.match(image._generateOpenRouter, /_fetchWithRetry/);
+    assert.match(image._generateNanoGPT, /_fetchWithRetry/);
 });
