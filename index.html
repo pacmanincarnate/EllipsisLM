@@ -13126,7 +13126,6 @@
                     name: "The Shattered Crown",
                     last_modified: now,
                     created_date: now,
-                    ...UTILITY.getDefaultApiSettings(),
                     ...UTILITY.getDefaultUiSettings(),
                     ...UTILITY.getDefaultSystemPrompts(),
                     ...UTILITY.getDefaultStorySettings(),
@@ -13422,7 +13421,7 @@
             async createNewStory() {
                 const newStory = {
                     id: UTILITY.uuid(), name: "New Story", last_modified: new Date().toISOString(), created_date: new Date().toISOString(),
-                    ...UTILITY.getDefaultApiSettings(), ...UTILITY.getDefaultUiSettings(), ...UTILITY.getDefaultSystemPrompts(), ...UTILITY.getDefaultStorySettings(),
+                    ...UTILITY.getDefaultUiSettings(), ...UTILITY.getDefaultSystemPrompts(), ...UTILITY.getDefaultStorySettings(),
                     search_index: "new story",
                     folder_ids: [],
                     characters: [
@@ -17178,14 +17177,14 @@ Example output: "Atmospheric dark ambient instrumental, 70 BPM, deep synthesizer
                     if (typeof c.core_flaw !== 'string') c.core_flaw = c.core_flaw || '';
                 });
 
-                // Ensure default settings are populated for visual elements and other missing keys
-                const apiDefaults = this.getDefaultApiSettings();
+                // Ensure default story/UI/prompt settings are populated for legacy
+                // and imported stories. API/backend defaults are global settings
+                // only; they must never be copied into a story.
                 const uiDefaults = this.getDefaultUiSettings();
                 const sysDefaults = this.getDefaultSystemPrompts();
                 const storyDefaults = this.getDefaultStorySettings();
 
                 const allDefaults = {
-                    ...apiDefaults,
                     ...uiDefaults,
                     ...sysDefaults,
                     ...storyDefaults
@@ -17195,6 +17194,14 @@ Example output: "Atmospheric dark ambient instrumental, 70 BPM, deep synthesizer
                     if (story[key] === undefined || story[key] === null) {
                         story[key] = value;
                     }
+                }
+
+                // Older builds seeded every story with the full API/backend
+                // default set. Strip those keys on read so provider credentials
+                // and machine-local settings stay in globalSettings, and so they
+                // cannot leak through story export.
+                for (const key of Object.keys(this.getDefaultApiSettings())) {
+                    delete story[key];
                 }
 
                 // Also ensure scenario prompts have default UI settings and system prompts
@@ -26970,7 +26977,7 @@ Output Schema:
             _createEmptyEllipsisStory() {
                 return {
                     id: UTILITY.uuid(), name: "New Imported Story", last_modified: new Date().toISOString(), created_date: new Date().toISOString(),
-                    ...UTILITY.getDefaultApiSettings(), ...UTILITY.getDefaultUiSettings(), ...UTILITY.getDefaultSystemPrompts(),
+                    ...UTILITY.getDefaultUiSettings(), ...UTILITY.getDefaultSystemPrompts(),
                     characters: [], dynamic_entries: [], scenarios: [], narratives: []
                 };
             },
@@ -43620,7 +43627,7 @@ Write only the descriptive paragraphs.`;
                 // EXISTING LOGIC (New Story)
                 const draft = {
                     id: UTILITY.uuid(), created_date: new Date().toISOString(), last_modified: new Date().toISOString(),
-                    ...UTILITY.getDefaultApiSettings(), ...UTILITY.getDefaultUiSettings(),
+                    ...UTILITY.getDefaultUiSettings(),
                     ...UTILITY.getDefaultSystemPrompts(), ...UTILITY.getDefaultStorySettings(),
                     characters: [], static_entries: [], narratives: [], scenarios: [], dynamic_entries: [],
                     name: title, creator_notes: summary, tags: tags, backgroundImageURL: ""
