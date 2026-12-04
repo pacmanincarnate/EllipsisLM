@@ -38,7 +38,7 @@ function inlineScripts(source) {
     return blocks;
 }
 
-const METHOD_NAMES = ['createNewScenario', 'editScenario', 'saveScenario', 'populateScenarioEditor'];
+const METHOD_NAMES = ['createNewScenario', 'editScenario', 'saveScenario', 'populateScenarioEditor', 'renderScenarioStartLocation'];
 
 function findObjectExpression(ast, bindingName) {
     const stack = [ast];
@@ -132,6 +132,7 @@ function createHarness(story, options = {}) {
         'edit-scenario-id',
         'edit-scenario-name',
         'edit-scenario-message',
+        'edit-scenario-start-location',
         'edit-scenario-characters',
         'scenario-static-entries-list',
         'scenario-dynamic-entries-list',
@@ -160,7 +161,16 @@ function createHarness(story, options = {}) {
             }
         },
         StateManager: { getLibrary: () => library },
-        UTILITY: { uuid: () => 'draft-1' },
+        UTILITY: {
+            uuid: () => 'draft-1',
+            resolveStartLocation: (coords) => (
+                coords && Number.isInteger(coords.x) && Number.isInteger(coords.y)
+                    ? { x: coords.x, y: coords.y }
+                    : { x: 4, y: 4 }
+            ),
+            getDefaultStartLocation: () => ({ x: 4, y: 4 }),
+            escapeHTML: (value) => String(value === undefined || value === null ? '' : value)
+        },
         UIComponents: { ScenarioCharacterTile: () => '<div></div>' },
         DOM: { unsafe: (value) => value },
         document: { getElementById: (id) => elements.get(id) || null },
