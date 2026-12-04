@@ -1782,6 +1782,11 @@ async function executeSilentImageSwap(payload = {}) {
         throw new Error(`Krea 2 model files missing or incomplete: ${val.missing.join(', ')}. Please configure them in Settings.`);
     }
 
+    const timeoutMs = Number.isFinite(Number(payload.timeoutMs))
+        ? Math.min(3600000, Math.max(60000, Number(payload.timeoutMs)))
+        : 900000;
+    const timeoutSeconds = Math.round(timeoutMs / 1000);
+
     const port = payload.port || 5001;
     const exePath = getKoboldPath();
     if (!fs.existsSync(exePath)) {
@@ -1841,7 +1846,6 @@ async function executeSilentImageSwap(payload = {}) {
 
         // Await readiness
         const startTime = Date.now();
-        const timeoutMs = 90000;
         let isReady = false;
 
         while (Date.now() - startTime < timeoutMs) {
@@ -1858,7 +1862,7 @@ async function executeSilentImageSwap(payload = {}) {
         }
 
         if (!isReady) {
-            throw new Error('Timeout waiting for Krea 2 image engine to initialize.');
+            throw new Error(`Timeout waiting for Krea 2 image engine to initialize after ${timeoutSeconds}s. Increase the image generation timeout in Settings and try again.`);
         }
 
         console.log('[Krea2Swap] Krea 2 image engine is online. Dispatching image generation...');
@@ -1896,7 +1900,7 @@ async function executeSilentImageSwap(payload = {}) {
                     'Content-Type': 'application/json',
                     'Content-Length': Buffer.byteLength(postData)
                 },
-                timeout: 180000
+                timeout: timeoutMs
             }, (res) => {
                 let data = '';
                 res.on('data', chunk => data += chunk);
@@ -1916,7 +1920,7 @@ async function executeSilentImageSwap(payload = {}) {
             req.on('error', reject);
             req.on('timeout', () => {
                 req.destroy();
-                reject(new Error('Image generation request timed out after 3 minutes.'));
+                reject(new Error(`Image generation request timed out after ${timeoutSeconds}s. Increase the image generation timeout in Settings and try again.`));
             });
 
             req.write(postData);
