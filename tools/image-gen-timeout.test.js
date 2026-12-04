@@ -1,9 +1,9 @@
-// Source-contract tests for the shared image-generation timeout.
+// Source-contract tests for the image-generation timeouts.
 //
-// Every backend can hit the same first-run failure mode: local engines may
-// spend minutes loading a model before they produce any output. The timeout is
-// now a shared, configurable budget used by ComfyUI, KoboldCPP/Krea and the
-// cloud adapters instead of a fixed three-minute cap.
+// Local engines may spend minutes loading a model before they produce any
+// output, so ComfyUI and KoboldCPP/Krea use a long, configurable budget.
+// Cloud providers have no model to load and should answer in seconds, so
+// OpenRouter/NanoGPT use a separate, much shorter cloud timeout.
 'use strict';
 
 const test = require('node:test');
@@ -90,6 +90,8 @@ function extractMethods(bindingName, methodNames) {
 const image = extractMethods('ImageGenerationService', [
     '_getImageGenTimeoutSeconds',
     '_getImageGenTimeoutMs',
+    '_getCloudImageGenTimeoutSeconds',
+    '_getCloudImageGenTimeoutMs',
     '_generateComfyUI',
     '_generateKoboldCPP',
     '_generateOpenRouter',
@@ -97,9 +99,9 @@ const image = extractMethods('ImageGenerationService', [
     '_fetchWithRetry'
 ]);
 
-// ── Shared setting ──
+// ── Local and cloud settings ──
 
-test('one shared timeout setting defaults to 15 minutes', () => {
+test('local timeout setting defaults to 15 minutes', () => {
     assert.match(html, /imageGenTimeoutSeconds:\s*900/);
     assert.match(html, /'imageGenTimeoutSeconds'/);
     assert.match(image._getImageGenTimeoutSeconds, /imageGenTimeoutSeconds/);
@@ -107,21 +109,33 @@ test('one shared timeout setting defaults to 15 minutes', () => {
     assert.match(image._getImageGenTimeoutMs, /this\._getImageGenTimeoutSeconds\(\) \* 1000/);
 });
 
-test('the timeout is exposed in the shared Image Generation settings', () => {
+test('cloud timeout is separate and defaults to 2 minutes', () => {
+    assert.match(html, /cloudImageGenTimeoutSeconds:\s*120/);
+    assert.match(html, /'cloudImageGenTimeoutSeconds'/);
+    assert.match(image._getCloudImageGenTimeoutSeconds, /cloudImageGenTimeoutSeconds/);
+    assert.match(image._getCloudImageGenTimeoutSeconds, /Math\.min\(600, Math\.max\(30/);
+    assert.match(image._getCloudImageGenTimeoutMs, /this\._getCloudImageGenTimeoutSeconds\(\) \* 1000/);
+});
+
+test('both timeouts are exposed in the shared Image Generation settings', () => {
     assert.match(html, /id="image-gen-timeout"[^>]*data-setting-key="imageGenTimeoutSeconds"/);
-    assert.match(html, /Image Generation Timeout \(seconds\)/);
+    assert.match(html, /Local Image Generation Timeout \(seconds\)/);
+    assert.match(html, /id="image-gen-cloud-timeout"[^>]*data-setting-key="cloudImageGenTimeoutSeconds"/);
+    assert.match(html, /Cloud Image Generation Timeout \(seconds\)/);
     assert.match(html, /setListener\('image-gen-timeout', 'imageGenTimeoutSeconds'\)/);
+    assert.match(html, /setListener\('image-gen-cloud-timeout', 'cloudImageGenTimeoutSeconds'\)/);
     assert.doesNotMatch(html, /image-gen-comfy-timeout/);
 });
 
 // ── ComfyUI ──
 
-test('ComfyUI uses the shared inactivity budget', () => {
+test('ComfyUI uses the local inactivity budget', () => {
     assert.match(image._generateComfyUI, /this\._getImageGenTimeoutSeconds\(\)/);
     assert.match(image._generateComfyUI, /let lastActivity = Date\.now\(\)/);
     assert.match(image._generateComfyUI, /const noteActivity = \(\) =>/);
     assert.match(image._generateComfyUI, /Date\.now\(\) - lastActivity < timeoutSeconds \* 1000/);
     assert.doesNotMatch(image._generateComfyUI, /180000/);
+    assert.doesNotMatch(image._generateComfyUI, /_getCloudImageGenTimeout/);
 });
 
 test('ComfyUI queue activity keeps slow model loads alive', () => {
@@ -134,14 +148,15 @@ test('ComfyUI queue activity keeps slow model loads alive', () => {
 
 // ── KoboldCPP / Krea ──
 
-test('KoboldCPP HTTP requests use the shared timeout', () => {
+test('KoboldCPP HTTP requests use the local timeout', () => {
     assert.match(image._generateKoboldCPP, /this\._getImageGenTimeoutMs\(\)/);
     assert.match(image._generateKoboldCPP, /signal:\s*AbortSignal\.timeout\(timeoutMs\)/);
     assert.match(image._generateKoboldCPP, /timeoutMs:\s*timeoutMs/);
     assert.match(image._generateKoboldCPP, /Increase the image generation timeout in Settings/);
+    assert.doesNotMatch(image._generateKoboldCPP, /_getCloudImageGenTimeout/);
 });
 
-test('the Krea bridge receives and honours the shared timeout', () => {
+test('the Krea bridge receives and honours the local timeout', () => {
     assert.match(mainJs, /payload\.timeoutMs/);
     assert.match(mainJs, /while \(Date\.now\(\) - startTime < timeoutMs\)/);
     assert.match(mainJs, /timeout: timeoutMs/);
@@ -152,10 +167,15 @@ test('the Krea bridge receives and honours the shared timeout', () => {
 
 // ── Cloud adapters ──
 
-test('cloud adapters inherit the shared timeout through _fetchWithRetry', () => {
-    assert.match(image._fetchWithRetry, /timeoutMs = this\._getImageGenTimeoutMs\(\)/);
+test('cloud adapters use the shorter cloud timeout, not the local one', () => {
+    assert.match(image._fetchWithRetry, /timeoutMs = this\._getCloudImageGenTimeoutMs\(\)/);
     assert.match(image._fetchWithRetry, /AbortSignal\.timeout\(timeoutMs\)/);
-    assert.match(image._fetchWithRetry, /Increase the image generation timeout in Settings/);
+    assert.match(image._fetchWithRetry, /Cloud image generation request timed out/);
+    assert.doesNotMatch(image._fetchWithRetry, /_getImageGenTimeoutMs/);
     assert.match(image._generateOpenRouter, /_fetchWithRetry/);
+    assert.match(image._generateOpenRouter, /this\._getCloudImageGenTimeoutMs\(\)/);
+    assert.doesNotMatch(image._generateOpenRouter, /_getImageGenTimeoutMs/);
     assert.match(image._generateNanoGPT, /_fetchWithRetry/);
+    assert.match(image._generateNanoGPT, /this\._getCloudImageGenTimeoutMs\(\)/);
+    assert.doesNotMatch(image._generateNanoGPT, /_getImageGenTimeoutMs/);
 });

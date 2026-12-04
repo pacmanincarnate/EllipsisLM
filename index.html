@@ -8918,13 +8918,22 @@
                 </select>
             </div>
 
-            <!-- Image Generation Timeout (all backends) -->
+            <!-- Local Image Generation Timeout -->
             <div class="mb-4">
-                <label class="block text-sm font-bold text-gray-400 mb-2">Image Generation Timeout (seconds)</label>
+                <label class="block text-sm font-bold text-gray-400 mb-2">Local Image Generation Timeout (seconds)</label>
                 <input type="number" id="image-gen-timeout" data-setting-key="imageGenTimeoutSeconds"
                     placeholder="900" min="60" max="3600" step="30"
                     class="w-full rounded-lg p-3 bg-gray-700 border border-gray-600 text-white focus:border-indigo-500 transition-colors">
-                <p class="text-xs text-gray-500 mt-1">Maximum time to wait for any image backend. Local engines may need longer on the first run while models load.</p>
+                <p class="text-xs text-gray-500 mt-1">Maximum time to wait for ComfyUI, KoboldCPP or Krea. Local engines may need longer on the first run while models load.</p>
+            </div>
+
+            <!-- Cloud Image Generation Timeout -->
+            <div class="mb-4">
+                <label class="block text-sm font-bold text-gray-400 mb-2">Cloud Image Generation Timeout (seconds)</label>
+                <input type="number" id="image-gen-cloud-timeout" data-setting-key="cloudImageGenTimeoutSeconds"
+                    placeholder="120" min="30" max="600" step="30"
+                    class="w-full rounded-lg p-3 bg-gray-700 border border-gray-600 text-white focus:border-indigo-500 transition-colors">
+                <p class="text-xs text-gray-500 mt-1">Maximum time to wait for OpenRouter or NanoGPT. Cloud providers should return an image in seconds, not minutes.</p>
             </div>
 
             <!-- Art Style Selector -->
@@ -11256,9 +11265,9 @@
         const ImageGenerationService = {
 
             /**
-             * Resolves the shared image-generation timeout. This is an inactivity
-             * or request budget used by every backend, including local engines
-             * that may still be loading a model on the first run.
+             * Resolves the local image-generation timeout. This is an inactivity
+             * or request budget for local engines (ComfyUI, KoboldCPP/Krea),
+             * which may still be loading a model on the first run.
              * @returns {number} Seconds, clamped to 60-3600.
              */
             _getImageGenTimeoutSeconds() {
@@ -11272,11 +11281,32 @@
             },
 
             /**
-             * Resolves the shared image-generation timeout in milliseconds.
+             * Resolves the local image-generation timeout in milliseconds.
              * @returns {number}
              */
             _getImageGenTimeoutMs() {
                 return this._getImageGenTimeoutSeconds() * 1000;
+            },
+
+            /**
+             * Resolves the cloud image-generation timeout. Cloud providers do
+             * not load local models, so they get a much shorter budget than
+             * local engines.
+             * @returns {number} Seconds, clamped to 30-600.
+             */
+            _getCloudImageGenTimeoutSeconds() {
+                const settings = (StateManager && StateManager.data && StateManager.data.globalSettings) || {};
+                const parsed = parseInt(settings.cloudImageGenTimeoutSeconds, 10);
+                const seconds = Number.isFinite(parsed) ? parsed : 120;
+                return Math.min(600, Math.max(30, seconds));
+            },
+
+            /**
+             * Resolves the cloud image-generation timeout in milliseconds.
+             * @returns {number}
+             */
+            _getCloudImageGenTimeoutMs() {
+                return this._getCloudImageGenTimeoutSeconds() * 1000;
             },
 
             /**
@@ -12117,7 +12147,7 @@
             /**
              * Executes an HTTP request with automatic exponential backoff retry on HTTP 429 or 5xx errors.
              */
-            async _fetchWithRetry(url, fetchOptions, maxRetries = 3, timeoutMs = this._getImageGenTimeoutMs()) {
+            async _fetchWithRetry(url, fetchOptions, maxRetries = 3, timeoutMs = this._getCloudImageGenTimeoutMs()) {
                 let lastResponse = null;
                 let lastError = null;
                 for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -12138,7 +12168,7 @@
                     } catch (err) {
                         lastError = err;
                         if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-                            throw new Error(`Image generation request timed out after ${Math.round(timeoutMs / 1000)}s. Increase the image generation timeout in Settings if the backend is still loading.`);
+                            throw new Error(`Cloud image generation request timed out after ${Math.round(timeoutMs / 1000)}s. Increase the cloud image generation timeout in Settings if the provider is slow.`);
                         }
                         if (attempt < maxRetries) {
                             const delayMs = 2000 * Math.pow(2, attempt);
@@ -12246,7 +12276,7 @@
                                 if (!url.startsWith('http') && url.length > 100 && /^[A-Za-z0-9+/=\s]+$/.test(url)) {
                                     return UTILITY.base64ToBlob(url.replace(/\s+/g, ''), 'image/png');
                                 }
-                                const imgRes = await fetch(url, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) });
+                                const imgRes = await fetch(url, { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) });
                                 if (!imgRes.ok) throw new Error(`Failed to fetch generated image URL (${imgRes.status})`);
                                 return await imgRes.blob();
                             }
@@ -12262,7 +12292,7 @@
                                         const mime = header.split(':')[1].split(';')[0];
                                         return UTILITY.base64ToBlob(b64, mime);
                                     }
-                                    const imgRes = await fetch(partUrl);
+                                    const imgRes = await fetch(partUrl, { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) });
                                     if (imgRes.ok) return await imgRes.blob();
                                 }
                             }
@@ -12273,7 +12303,7 @@
                         // 1. Check for Markdown Image Syntax: ![alt](url)
                         const mdMatch = content.match(/!\[.*?\]\((.*?)\)/);
                         if (mdMatch) {
-                            return await (await fetch(mdMatch[1])).blob();
+                            return await (await fetch(mdMatch[1], { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) })).blob();
                         }
 
                         // 2. Check for raw URL
@@ -12285,7 +12315,7 @@
                             url = url.replace(/[.,;!?]$/, '');
                             console.log("OpenRouter: Extracting URL:", url);
                             try {
-                                const imgRes = await fetch(url, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) });
+                                const imgRes = await fetch(url, { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) });
                                 const blob = await imgRes.blob();
                                 if (blob.type.startsWith('image/')) return blob;
                             } catch (e) {
@@ -12371,7 +12401,7 @@
                                     const mime = header.split(':')[1].split(';')[0];
                                     return UTILITY.base64ToBlob(b64, mime);
                                 }
-                                return await (await fetch(item.url, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) })).blob();
+                                return await (await fetch(item.url, { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) })).blob();
                             }
                             if (item.b64_json) {
                                 return UTILITY.base64ToBlob(item.b64_json, 'image/png');
@@ -12416,13 +12446,13 @@
                                     const mime = header.split(':')[1].split(';')[0];
                                     return UTILITY.base64ToBlob(b64, mime);
                                 }
-                                return await (await fetch(imgUrl, { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) })).blob();
+                                return await (await fetch(imgUrl, { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) })).blob();
                             }
                         }
                         const content = msg.content || "";
                         const urlMatch = content.match(/https?:\/\/[^\s<>)\]}]+/);
                         if (urlMatch) {
-                            return await (await fetch(urlMatch[0], { signal: AbortSignal.timeout(this._getImageGenTimeoutMs()) })).blob();
+                            return await (await fetch(urlMatch[0], { signal: AbortSignal.timeout(this._getCloudImageGenTimeoutMs()) })).blob();
                         }
                     }
 
@@ -19606,6 +19636,7 @@ Example output: "Atmospheric dark ambient instrumental, 70 BPM, deep synthesizer
                     apiProvider: 'koboldcpp',
                     imageGenBackend: 'disabled',
                     imageGenTimeoutSeconds: 900,
+                    cloudImageGenTimeoutSeconds: 120,
                     comfyWorkflowProfiles: [],
                     comfyActiveTxt2ImgProfileId: 'builtin',
                     comfyActiveImg2ImgProfileId: 'builtin',
@@ -34277,7 +34308,7 @@ Output Schema:
                     'requestFirstByteTimeoutSeconds',
                     'geminiModel', 'webllmModel',
                     // Image Gen Keys
-                    'imageGenBackend', 'imageGenTimeoutSeconds', 'comfyImageGenUrl', 'comfyImageGenCheckpoint', 'comfyImageGenWidth', 'comfyImageGenHeight',
+                    'imageGenBackend', 'imageGenTimeoutSeconds', 'cloudImageGenTimeoutSeconds', 'comfyImageGenUrl', 'comfyImageGenCheckpoint', 'comfyImageGenWidth', 'comfyImageGenHeight',
                     'comfyImageGenSampler', 'comfyImageGenScheduler', 'comfyImageGenSteps', 'comfyImageGenCfg',
                     'comfyWorkflowProfiles', 'comfyActiveTxt2ImgProfileId', 'comfyActiveImg2ImgProfileId',
                     'koboldImageGenUrl', 'imageGenOpenRouterKey', 'imageGenOpenRouterModel',
@@ -35688,6 +35719,7 @@ Output Schema:
                     AppController.updateImageGenSettingsVisibility();
                 });
                 if (document.getElementById('image-gen-timeout')) setListener('image-gen-timeout', 'imageGenTimeoutSeconds');
+                if (document.getElementById('image-gen-cloud-timeout')) setListener('image-gen-cloud-timeout', 'cloudImageGenTimeoutSeconds');
 
                 // Art Style Binding (Explicit)
                 const artStyleSelect = document.getElementById('image-gen-art-style');
