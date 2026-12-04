@@ -229,6 +229,50 @@ test('normalizeStoryShape: populates default visual settings when missing', () =
     assert.equal(story.scenarios[0].prompts.bubbleOpacity, 0.35);
 });
 
+test('normalizeStoryShape: strips API/backend defaults that older builds copied into stories', () => {
+    const apiDefaults = UTILITY.getDefaultApiSettings();
+    const story = {};
+    for (const key of Object.keys(apiDefaults)) story[key] = 'stale value';
+
+    UTILITY.normalizeStoryShape(story);
+
+    for (const key of Object.keys(apiDefaults)) {
+        assert.equal(
+            Object.prototype.hasOwnProperty.call(story, key),
+            false,
+            `expected API/backend key '${key}' to be removed from the story`
+        );
+    }
+});
+
+test('normalizeStoryShape: keeps story-level settings while dropping API/backend keys', () => {
+    const story = {
+        name: 'Keep me',
+        font: "'Lora', serif",
+        apiProvider: 'gemini',
+        geminiApiKey: 'secret',
+        imageGenBackend: 'comfyui'
+    };
+
+    UTILITY.normalizeStoryShape(story);
+
+    assert.equal(story.name, 'Keep me');
+    assert.equal(story.font, "'Lora', serif");
+    assert.equal(story.apiProvider, undefined);
+    assert.equal(story.geminiApiKey, undefined);
+    assert.equal(story.imageGenBackend, undefined);
+});
+
+test('story factories do not seed API/backend defaults into story objects', () => {
+    for (const blockName of ['StoryService', 'ImportExportService', 'LibraryController']) {
+        assert.equal(
+            extractBlock(blockName).includes('getDefaultApiSettings'),
+            false,
+            `${blockName} must not copy API/backend defaults into stories`
+        );
+    }
+});
+
 // ─── extractStructuredHeadings (the case-mismatch bug) ────────────────────
 
 test('extractStructuredHeadings: result is exposed under both original case and lowercase', () => {
